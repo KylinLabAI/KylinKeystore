@@ -31,4 +31,4 @@ dist/build/*
 !dist/build/.gitkeep
 dist/out/*
 !dist/out/.gitkeep
-build/
+/build/
