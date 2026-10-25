@@ -12,3 +12,10 @@ name = "kylinkeystore"
 crate-type = ["lib", "staticlib", "cdylib"]
 
 [dependencies]
+# Cross-platform OS keystore adapter (macOS Keychain / Linux Secret Service /
+# Windows Credential Manager). The only external dependency in the core.
+keyring = "4"
+# Structured trace events (org logging contract §7: Rust -> tracing). A library
+# only EMITS events; the consuming app installs the subscriber. No secret value
+# is ever passed to a log field.
+tracing = "0.1"
