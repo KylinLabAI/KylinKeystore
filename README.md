@@ -53,21 +53,36 @@ cargo test --workspace
 
 ## Usage
 
-Target API — implemented in phase P0. Rust consumers use the crate directly:
+Rust consumers can use the core crate directly, or the `wrappers/rust` facade
+(`kylinkeystore-wrapper`), which adds the cross-language embedded-NUL guard and
+the shared stable error codes:
 
 ```rust
-use kylinkeystore::RedactedSecret;
+use kylinkeystore_wrapper as ks;
 
-kylinkeystore::set("appid.secretid", &secret)?;
-let secret: Option<RedactedSecret> = kylinkeystore::get("appid.secretid")?;
-if let Some(secret) = secret {
+ks::set("appid.secretid", &secret)?;
+if let Some(secret) = ks::get("appid.secretid")? {
     // `expose()` is the only way to read the value.
     signing_key = secret.expose();
 }
 ```
 
-Non-Rust consumers call the C ABI; the value is written into a caller-owned
-buffer:
+Go consumers use `wrappers/go`:
+
+```go
+import "gitee.com/KylinLab/KylinKeystore/wrappers/go/kylinkeystore"
+
+if err := kylinkeystore.Set("appid.secretid", secret); err != nil {
+    return err
+}
+stored, err := kylinkeystore.Get("appid.secretid")
+if err == nil {
+    signingKey = stored.Expose() // the only reader
+}
+```
+
+Any other language calls the C ABI directly; the value is written into a
+caller-owned buffer:
 
 ```c
 char buf[4096];
@@ -83,9 +98,12 @@ Secret names are namespaced by the consuming app, e.g. `senbox.feishu`,
 ## Development
 
 ```bash
-cargo test --workspace        # core unit + security-invariant tests
+cargo test --workspace        # core + Rust wrapper tests
 cargo fmt --check
 cargo clippy --workspace --all-targets
+
+cd wrappers/go && go test ./...                 # Go wrapper tests
+python test/runners/conformance.py --lang rust --lang go   # cross-language gate
 ```
 
 ## Contributing
