@@ -1,0 +1,12 @@
+[package]
+name = "kylinkeystore-wrapper"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Safe Rust facade over the KylinKeystore core crate (thin wrapper, no storage logic)"
+publish = false
+
+[dependencies]
+kylinkeystore = { path = "../../core" }

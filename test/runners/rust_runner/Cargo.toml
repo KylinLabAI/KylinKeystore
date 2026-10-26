@@ -1,0 +1,13 @@
+[package]
+name = "kylinkeystore-conformance-runner"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "JSON-lines conformance runner for the KylinKeystore Rust wrapper"
+publish = false
+
+[dependencies]
+kylinkeystore-wrapper = { path = "../../../wrappers/rust" }
+serde_json = "1"
