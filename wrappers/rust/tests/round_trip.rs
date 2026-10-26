@@ -1,0 +1,130 @@
+//! End-to-end round-trip tests for the Rust wrapper against the real OS
+//! keystore. Every test uses a unique name and deletes it on drop.
+
+use kylinkeystore_wrapper as ks;
+
+/// A uniquely named secret that is deleted when the test ends.
+struct TestSecret {
+    name: String,
+}
+
+impl TestSecret {
+    fn new(label: &str) -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let name = format!(
+            "kylinkeystore.wrapper-rust.test.{label}.{}.{nanos}",
+            std::process::id()
+        );
+        let _ = ks::delete(&name);
+        Self { name }
+    }
+}
+
+impl Drop for TestSecret {
+    fn drop(&mut self) {
+        let _ = ks::delete(&self.name);
+    }
+}
+
+#[test]
+fn round_trip_set_get_exists_delete() {
+    let secret = TestSecret::new("round-trip");
+    let value = "correct horse battery staple";
+
+    assert!(!ks::exists(&secret.name).expect("exists before set"));
+    ks::set(&secret.name, value).expect("set");
+    assert!(ks::exists(&secret.name).expect("exists after set"));
+
+    let stored = ks::get(&secret.name).expect("get").expect("value present");
+    assert_eq!(stored.expose(), value);
+
+    ks::delete(&secret.name).expect("delete");
+    assert!(!ks::exists(&secret.name).expect("exists after delete"));
+    assert!(ks::get(&secret.name).expect("get after delete").is_none());
+}
+
+#[test]
+fn overwrite_replaces_the_previous_value() {
+    let secret = TestSecret::new("overwrite");
+
+    ks::set(&secret.name, "first").expect("set first");
+    ks::set(&secret.name, "second").expect("set second");
+
+    let stored = ks::get(&secret.name).expect("get").expect("value present");
+    assert_eq!(stored.expose(), "second");
+}
+
+#[test]
+fn missing_secret_is_none_not_an_error() {
+    let secret = TestSecret::new("missing");
+
+    assert!(ks::get(&secret.name).expect("get missing").is_none());
+    assert!(!ks::exists(&secret.name).expect("exists missing"));
+}
+
+#[test]
+fn deleting_a_missing_secret_is_not_an_error() {
+    let secret = TestSecret::new("delete-missing");
+
+    ks::delete(&secret.name).expect("first delete");
+    ks::delete(&secret.name).expect("second delete");
+}
+
+#[test]
+fn empty_value_round_trips() {
+    let secret = TestSecret::new("empty");
+
+    ks::set(&secret.name, "").expect("set empty");
+    let stored = ks::get(&secret.name).expect("get").expect("value present");
+    assert_eq!(stored.expose(), "");
+    assert!(stored.is_empty());
+}
+
+#[test]
+fn unicode_value_round_trips() {
+    let secret = TestSecret::new("unicode");
+    let value = "密钥-🔑-café-ß-日本語";
+
+    ks::set(&secret.name, value).expect("set unicode");
+    let stored = ks::get(&secret.name).expect("get").expect("value present");
+    assert_eq!(stored.expose(), value);
+}
+
+#[test]
+fn long_value_round_trips() {
+    let secret = TestSecret::new("long");
+    // Windows Credential Manager rejects secrets around 1400+ bytes, so the
+    // cross-language fixture (and this test) stay at 1200.
+    let value = "k".repeat(1200);
+
+    ks::set(&secret.name, &value).expect("set long");
+    let stored = ks::get(&secret.name).expect("get").expect("value present");
+    assert_eq!(stored.expose(), value);
+}
+
+#[test]
+fn redacted_secret_never_renders_the_value() {
+    let secret = TestSecret::new("redaction");
+    let value = "hunter2-do-not-print";
+
+    ks::set(&secret.name, value).expect("set");
+    let stored = ks::get(&secret.name).expect("get").expect("value present");
+
+    assert_eq!(format!("{stored}"), "****");
+    assert_eq!(format!("{stored:?}"), "RedactedSecret(****)");
+    assert!(!format!("{stored:?}").contains(value));
+}
+
+#[test]
+fn error_codes_are_stable() {
+    let invalid = ks::set("kylinkeystore.test.nul", "a\0b").unwrap_err();
+    assert_eq!(invalid.code(), "invalid_arg");
+
+    let invalid = ks::get("a\0b").unwrap_err();
+    assert_eq!(invalid.code(), "invalid_arg");
+
+    assert!(!invalid.to_string().contains('\0'));
+}
