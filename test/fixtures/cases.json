@@ -1,0 +1,124 @@
+{
+  "schema": 1,
+  "description": "Cross-language conformance cases for the KylinKeystore C ABI wrappers. Each case runs its steps in order against names derived from a per-run namespace. The values are test fixtures, not real secrets, but the runner still never prints them.",
+  "namespace": "kylinkeystore.conformance",
+  "cases": [
+    {
+      "name": "round_trip",
+      "vars": {
+        "value": "correct horse battery staple"
+      },
+      "steps": [
+        { "op": "delete", "name": "$ns.$run.$case" },
+        { "op": "exists", "name": "$ns.$run.$case", "expect": { "exists": false } },
+        { "op": "set", "name": "$ns.$run.$case", "value": "$value" },
+        { "op": "get", "name": "$ns.$run.$case", "expect": { "value": "$value" } },
+        { "op": "exists", "name": "$ns.$run.$case", "expect": { "exists": true } },
+        { "op": "delete", "name": "$ns.$run.$case" },
+        { "op": "exists", "name": "$ns.$run.$case", "expect": { "exists": false } }
+      ]
+    },
+    {
+      "name": "overwrite",
+      "vars": {
+        "first": "first-value",
+        "second": "second-value"
+      },
+      "steps": [
+        { "op": "delete", "name": "$ns.$run.$case" },
+        { "op": "set", "name": "$ns.$run.$case", "value": "$first" },
+        { "op": "set", "name": "$ns.$run.$case", "value": "$second" },
+        { "op": "get", "name": "$ns.$run.$case", "expect": { "value": "$second" } },
+        { "op": "delete", "name": "$ns.$run.$case" }
+      ]
+    },
+    {
+      "name": "missing_get",
+      "steps": [
+        { "op": "delete", "name": "$ns.$run.$case" },
+        { "op": "get", "name": "$ns.$run.$case", "expect": { "error": "not_found" } }
+      ]
+    },
+    {
+      "name": "delete_missing_is_ok",
+      "steps": [
+        { "op": "delete", "name": "$ns.$run.$case" },
+        { "op": "delete", "name": "$ns.$run.$case" },
+        { "op": "exists", "name": "$ns.$run.$case", "expect": { "exists": false } }
+      ]
+    },
+    {
+      "name": "empty_value",
+      "vars": {
+        "value": ""
+      },
+      "steps": [
+        { "op": "delete", "name": "$ns.$run.$case" },
+        { "op": "set", "name": "$ns.$run.$case", "value": "$value" },
+        { "op": "get", "name": "$ns.$run.$case", "expect": { "value": "$value" } },
+        { "op": "exists", "name": "$ns.$run.$case", "expect": { "exists": true } },
+        { "op": "delete", "name": "$ns.$run.$case" }
+      ]
+    },
+    {
+      "name": "unicode_value",
+      "vars": {
+        "value": "密钥-🔑-café-ß-日本語"
+      },
+      "steps": [
+        { "op": "delete", "name": "$ns.$run.$case" },
+        { "op": "set", "name": "$ns.$run.$case", "value": "$value" },
+        { "op": "get", "name": "$ns.$run.$case", "expect": { "value": "$value" } },
+        { "op": "delete", "name": "$ns.$run.$case" }
+      ]
+    },
+    {
+      "name": "long_value",
+      "vars": {
+        "value": { "repeat": { "text": "k", "count": 1200 } }
+      },
+      "steps": [
+        { "op": "delete", "name": "$ns.$run.$case" },
+        { "op": "set", "name": "$ns.$run.$case", "value": "$value" },
+        { "op": "get", "name": "$ns.$run.$case", "expect": { "value": "$value" } },
+        { "op": "delete", "name": "$ns.$run.$case" }
+      ]
+    },
+    {
+      "name": "backend_name",
+      "steps": [
+        { "op": "backend", "expect": { "backend": "os-keystore" } }
+      ]
+    },
+    {
+      "name": "embedded_nul_rejected",
+      "vars": {
+        "bad_value": "abc\u0000def"
+      },
+      "steps": [
+        { "op": "set", "name": "$ns.$run.$case", "value": "$bad_value", "expect": { "error": "invalid_arg" } },
+        { "op": "exists", "name": "$ns.$run.$case", "expect": { "exists": false } },
+        { "op": "get", "name": "$ns.$run.$case\u0000suffix", "expect": { "error": "invalid_arg" } }
+      ]
+    },
+    {
+      "name": "namespace_isolation",
+      "vars": {
+        "a": "value-for-a",
+        "b": "value-for-b"
+      },
+      "steps": [
+        { "op": "delete", "name": "$ns.$run.$case.a" },
+        { "op": "delete", "name": "$ns.$run.$case.b" },
+        { "op": "set", "name": "$ns.$run.$case.a", "value": "$a" },
+        { "op": "set", "name": "$ns.$run.$case.b", "value": "$b" },
+        { "op": "get", "name": "$ns.$run.$case.a", "expect": { "value": "$a" } },
+        { "op": "get", "name": "$ns.$run.$case.b", "expect": { "value": "$b" } },
+        { "op": "delete", "name": "$ns.$run.$case.a" },
+        { "op": "delete", "name": "$ns.$run.$case.b" },
+        { "op": "exists", "name": "$ns.$run.$case.a", "expect": { "exists": false } },
+        { "op": "exists", "name": "$ns.$run.$case.b", "expect": { "exists": false } }
+      ]
+    }
+  ]
+}
