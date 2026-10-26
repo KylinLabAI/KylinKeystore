@@ -1,0 +1,177 @@
+name: release
+
+# KylinArtifacts release pipeline: a `v*` tag builds the native core on every
+# host platform and publishes one `<product>-<version>-<platform>.tar.gz`
+# asset per platform through the KylinArtifacts CLI (`kyart`).
+#
+# NOTE: `scripts/build.py` does not exist yet (AGENTS.md "Unified Build" is
+# still unfilled), so this workflow invokes cargo directly and is therefore the
+# single build entry point today. When `scripts/build.py` lands, this file MUST
+# switch to `python3 scripts/build.py publish` and stay byte-identical to it
+# (AGENTS.md: CI parity).
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  publish:
+    name: build + publish (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            platform: darwin-arm64
+            lib: libkylinkeystore.dylib
+          - os: ubuntu-latest
+            platform: linux-x64
+            lib: libkylinkeystore.so
+          - os: windows-latest
+            platform: windows-x64
+            lib: kylinkeystore.dll
+
+    env:
+      # GitHub-hosted runners reach GitHub reliably; Gitee can be blocked there.
+      KYLINARTIFACTS_REPO: https://github.com/KylinLabAI/KylinArtifacts.git
+      # `kyart publish` writes the Release to KylinLabAI/KylinArtifacts — a
+      # DIFFERENT repository — so the job-scoped `secrets.GITHUB_TOKEN` (this
+      # repo only) would 403. A cross-repo PAT with repo scope is required.
+      GH_TOKEN: ${{ secrets.GH_CI_PUBLIC_TOKEN }}
+      GITHUB_TOKEN: ${{ secrets.GH_CI_PUBLIC_TOKEN }}
+      GITEE_RELEASE_TOKEN: ${{ secrets.GITEE_RELEASE_TOKEN }}
+
+    steps:
+      # `fetch-tags: true`: the release note is read from the ANNOTATED tag
+      # message (`git tag --list --format=%(contents)`) below. Without the tag
+      # object the store release body silently falls back to kyart's
+      # "<product> <version> for <platform>" default and the job still ends
+      # green, so the tag is fetched explicitly rather than assumed.
+      - uses: actions/checkout@v4
+        with:
+          fetch-tags: true
+
+      - name: Resolve version
+        id: version
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME}"
+          if [[ ! "$version" =~ ^v[0-9]+(\.[0-9]+)*(-rc[0-9]+)?$ ]]; then
+            echo "::error::tag '$version' is not a release version (vX.Y.Z or vX.Y.Z-rcN)"
+            exit 1
+          fi
+          # PackageConfig §8: the release type is derived mechanically from the
+          # version suffix, never passed by a caller.
+          if [[ "$version" =~ -rc[0-9]+$ ]]; then
+            release_type="non-official"
+          else
+            release_type="official"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "release_type=$release_type" >> "$GITHUB_OUTPUT"
+
+      - name: Resolve Python
+        id: python
+        run: |
+          # `python3` exists on the Linux/macOS runners; the Windows runner
+          # only ships the unversioned name.
+          if command -v python3 >/dev/null 2>&1; then
+            echo "cmd=python3" >> "$GITHUB_OUTPUT"
+          else
+            echo "cmd=python" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Rust
+        run: |
+          set -euo pipefail
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+          cargo --version
+          rustc --version
+
+      - name: Build the core
+        run: cargo build --release -p kylinkeystore
+
+      - name: Stage the artifact (include/ + lib/)
+        run: |
+          set -euo pipefail
+          stage="build/${{ matrix.platform }}/release/stage"
+          mkdir -p "$stage/include" "$stage/lib"
+          cp core/include/kylinkeystore.h "$stage/include/"
+          cp "target/release/${{ matrix.lib }}" "$stage/lib/"
+          test -f "$stage/include/kylinkeystore.h"
+          test -f "$stage/lib/${{ matrix.lib }}"
+
+      - name: Package
+        id: package
+        run: |
+          set -euo pipefail
+          version="${{ steps.version.outputs.version }}"
+          asset="kylinkeystore-${version}-${{ matrix.platform }}.tar.gz"
+          tar -czf "$asset" -C "build/${{ matrix.platform }}/release/stage" include lib
+          test -f "$asset"
+          echo "asset=$asset" >> "$GITHUB_OUTPUT"
+
+      # The KylinArtifacts remotes are PRIVATE and the publish path is plain
+      # `git`: `kyart` pushes the `<product>-v<version>` tag plus the updated
+      # `manifest.json` / `checksums.txt` to the Gitee primary. A GitHub runner
+      # has no system git credential store, so git needs explicit credentials —
+      # supplied through git's env-config so they never land in a checkout's
+      # .git/config and never reach a command line.
+      - name: Authenticate git for the private KylinArtifacts remotes
+        env:
+          GH_CI_PUBLIC_TOKEN: ${{ secrets.GH_CI_PUBLIC_TOKEN }}
+          GITEE_RELEASE_TOKEN: ${{ secrets.GITEE_RELEASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          {
+            printf 'GIT_CONFIG_COUNT=2\n'
+            printf 'GIT_CONFIG_KEY_0=url.https://x-access-token:%s@github.com/.insteadOf\n' "$GH_CI_PUBLIC_TOKEN"
+            printf 'GIT_CONFIG_VALUE_0=https://github.com/\n'
+            printf 'GIT_CONFIG_KEY_1=url.https://oauth2:%s@gitee.com/.insteadOf\n' "$GITEE_RELEASE_TOKEN"
+            printf 'GIT_CONFIG_VALUE_1=https://gitee.com/\n'
+          } >> "$GITHUB_ENV"
+
+      - name: Provision the KylinArtifacts CLI
+        run: |
+          set -euo pipefail
+          ka_dir="$RUNNER_TEMP/kylinartifacts"
+          git clone --depth 1 "$KYLINARTIFACTS_REPO" "$ka_dir"
+          test -f "$ka_dir/scripts/kyart.py"
+          echo "KYLINARTIFACTS_DIR=$ka_dir" >> "$GITHUB_ENV"
+
+      - name: Publish to KylinArtifacts
+        run: |
+          # `set -eo pipefail` but NOT `-u`: `args` may stay empty, and bash 3.2
+          # (the macOS runner's default) treats `"${args[@]}"` on an empty array
+          # as an unbound variable under `set -u`.
+          set -eo pipefail
+          version="${{ steps.version.outputs.version }}"
+          # The release note is authored once, as the annotated tag message
+          # (app-release-note-creator); read it back so the store release body
+          # and the tag never drift apart.
+          notes="$(git tag -l --format='%(contents)' "$version")"
+          # Only pass --notes when the tag actually carries a message.
+          args=()
+          if [ -n "$notes" ]; then
+            args+=(--notes "$notes")
+          fi
+          ${{ steps.python.outputs.cmd }} "$KYLINARTIFACTS_DIR/scripts/kyart.py" publish \
+            --kylinartifacts-dir "$KYLINARTIFACTS_DIR" \
+            --product kylinkeystore \
+            --version "$version" \
+            --platform "${{ matrix.platform }}" \
+            --file "${{ steps.package.outputs.asset }}" \
+            --release-type "${{ steps.version.outputs.release_type }}" \
+            "${args[@]}"

@@ -24,6 +24,11 @@ DerivedData/
 .gradle/
 *.class
 
+# KylinArtifacts consumer cache (scripts/pull-kylinkeystore.py): the tooling
+# clone and the linked package tree are machine-local, never committed.
+/.cache/
+/vendor/
+
 # SDK (centralized dist/build)
 dist/packages/*
 !dist/packages/.gitkeep
