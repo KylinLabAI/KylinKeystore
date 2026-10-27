@@ -1,6 +1,6 @@
 name: release
 
-# KylinArtifacts release pipeline: a `v*` tag builds the native core on every
+# KylinArtifacts release pipeline: a dispatched `v*` tag builds the native core on every
 # host platform and publishes one `<product>-<version>-<platform>.tar.gz`
 # asset per platform through the KylinArtifacts CLI (`kyart`).
 #
@@ -11,9 +11,18 @@ name: release
 # (AGENTS.md: CI parity).
 
 on:
-  push:
-    tags:
-      - 'v*'
+  # Manual trigger ONLY — tag auto-trigger is disabled (app-ci-workflow-creator).
+  # The tag is checked out via `ref:` in the build jobs; create it first:
+  #   git tag -a vX.Y.Z -m 'release notes' && git push origin vX.Y.Z
+  workflow_dispatch:
+    inputs:
+      RELEASE_TAG:
+        description: 'Tag to build & publish, e.g. v1.2.0 or v1.2.0-rc1'
+        required: true
+        type: string
+
+env:
+  RELEASE_TAG: ${{ github.event.inputs.RELEASE_TAG }}
 
 permissions:
   contents: write
@@ -58,13 +67,14 @@ jobs:
       # green, so the tag is fetched explicitly rather than assumed.
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.inputs.RELEASE_TAG }}
           fetch-tags: true
 
       - name: Resolve version
         id: version
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME}"
+          version="${RELEASE_TAG}"
           if [[ ! "$version" =~ ^v[0-9]+(\.[0-9]+)*(-rc[0-9]+)?$ ]]; then
             echo "::error::tag '$version' is not a release version (vX.Y.Z or vX.Y.Z-rcN)"
             exit 1
