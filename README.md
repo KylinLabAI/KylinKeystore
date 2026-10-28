@@ -81,8 +81,12 @@ if err == nil {
 }
 ```
 
-Any other language calls the C ABI directly; the value is written into a
-caller-owned buffer:
+Python, Node.js, Java, Kotlin, C++, Dart, and Swift consumers use their
+wrapper under `wrappers/` — per-language usage in
+[`wrappers/README.md`](wrappers/README.md).
+
+Any language without a wrapper calls the C ABI directly; the value is written
+into a caller-owned buffer:
 
 ```c
 char buf[4096];
@@ -103,7 +107,9 @@ cargo fmt --check
 cargo clippy --workspace --all-targets
 
 cd wrappers/go && go test ./...                 # Go wrapper tests
-python test/runners/conformance.py --lang rust --lang go   # cross-language gate
+python test/runners/conformance.py --lang rust --lang go --lang python \
+    --lang dart --lang cpp --lang java --lang kotlin --lang node
+# per-language wrapper tests: see wrappers/README.md#testing
 ```
 
 ## Contributing
