@@ -4,6 +4,17 @@
 use kylinkeystore_wrapper as ks;
 
 /// A uniquely named secret that is deleted when the test ends.
+///
+/// Residue note (observed 2026-10-28, Windows 11): under heavy parallel
+/// credential churn, Windows Credential Manager itself re-applies roughly 5%
+/// of deleted generic credentials seconds AFTER a successful `CredDeleteW`
+/// (verified: delete returns Ok, `exists` is false immediately after, the
+/// entry reappears later; the store layer does one write and one delete per
+/// operation, so the write-back is OS-side). A stray
+/// `kylinkeystore.wrapper-rust.test.*` entry in `cmdkey /list` after a run is
+/// that quirk — benign, no real secret, and safely removed with
+/// `cmdkey /delete:LegacyGeneric:target=<name>.kylinkeystore`. Retrying the
+/// delete does not help (it already succeeded).
 struct TestSecret {
     name: String,
 }

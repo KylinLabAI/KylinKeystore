@@ -13,21 +13,46 @@ each language contributes only a thin JSON-lines RPC process.
 ```text
 test/
   fixtures/cases.json          stateful conformance cases (single source of truth)
-  runners/conformance.py       orchestrator (builds the core library, drives runners)
+  runners/conformance.py       orchestrator (builds core + per-language deps, drives runners)
   runners/rust_runner/         Rust RPC process over wrappers/rust
 ```
 
-The Go RPC process lives with its module at
-`wrappers/go/cmd/conformance-runner/`.
+Every other language ships its RPC process next to its wrapper; the
+orchestrator builds it into the system temp dir (or the wrapper's gitignored
+build dir) before starting it:
+
+| Language | Runner | Build by the orchestrator |
+|----------|--------|---------------------------|
+| go | `wrappers/go/cmd/conformance-runner/` | `go run` |
+| python | `wrappers/python/conformance_runner.py` | — (stdlib) |
+| dart | `wrappers/dart/tool/conformance_runner.dart` | `dart run` |
+| cpp | `wrappers/cpp/src/conformance_runner.cpp` | MSVC → temp (via vcvars) |
+| java | `wrappers/java/.../ConformanceRunner.java` | `javac` → temp (JNA/gson jars) |
+| kotlin | `wrappers/kotlin/.../ConformanceRunner.kt` | `kotlin-compiler-embeddable` → temp |
+| node | `wrappers/node/tool/conformance-runner.js` | node-gyp → `wrappers/node/build/` |
+
+`swift` ships a protocol-compatible runner
+(`wrappers/swift/Sources/KylinKeystoreConformanceRunner/`) that is **not
+registered** — this dev host has no Swift toolchain (see
+`wrappers/swift/README.md`).
+
+Dependency resolution notes: Java/Kotlin jars come from the offline
+gradle/maven caches (`KYLINKEYSTORE_EXTRA_JARS` overrides, jar paths joined
+with the platform path separator); the Node addon builds with the
+npm-bundled node-gyp (`NODE_GYP_JS` overrides the script path).
 
 ## Run
 
 ```bash
-# Build the core library, then run every implemented language.
-python test/runners/conformance.py --lang rust --lang go
+# Build the core library, then run every registered language.
+python test/runners/conformance.py --lang rust --lang go --lang python \
+    --lang dart --lang cpp --lang java --lang kotlin --lang node
 
 # Skip the cargo build when target/ is already fresh.
 python test/runners/conformance.py --lang rust --no-build
+
+# A single language (`--lang` choices are data-driven from the RUNNERS table).
+python test/runners/conformance.py --lang python
 ```
 
 The orchestrator resolves the core library in this order: `KYLINKEYSTORE_LIB`,

@@ -1,0 +1,14 @@
+name: kylinkeystore
+description: Thin Dart binding over the KylinKeystore C-ABI core (OS keystore secret storage).
+version: 0.1.0
+repository: https://gitee.com/KylinLab/KylinKeystore
+
+environment:
+  sdk: ^3.0.0
+
+dependencies:
+  # Native-memory allocation helpers for `dart:ffi` (calloc/malloc, Utf8).
+  ffi: ^2.2.0
+
+dev_dependencies:
+  test: ^1.25.0

@@ -24,6 +24,10 @@ DerivedData/
 .gradle/
 *.class
 
+# Python bytecode caches (wrapper tests + orchestrator runs)
+__pycache__/
+*.pyc
+
 # KylinArtifacts consumer cache (scripts/pull-kylinkeystore.py): the tooling
 # clone and the linked package tree are machine-local, never committed.
 /.cache/
