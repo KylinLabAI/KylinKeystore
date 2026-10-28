@@ -16,13 +16,13 @@ Every wrapper shares the same stable error codes:
 |---------|--------|-------|
 | `rust` | ✅ | Safe facade over the `kylinkeystore` core crate. |
 | `go` | ✅ | No cgo on Windows (`syscall.NewLazyDLL`); `dlopen`/`dlsym` via cgo on Unix. |
-| `python` | ⬜ | Planned (P3). |
-| `node` | ⬜ | Planned (P3). |
-| `java` | ⬜ | Planned (P3). |
-| `cpp` | ⬜ | Planned (P3). |
-| `swift` | ⬜ | Planned (P3). |
-| `kotlin` | ⬜ | Planned (P3). |
-| `dart` | ⬜ | Planned (P3). |
+| `python` | ✅ | `ctypes`, stdlib only; `unittest` suite (12 tests). |
+| `node` | ✅ | Raw N-API C addon, **zero npm deps**; `node:test` suite (11 tests). |
+| `java` | ✅ | JNA (+ gson in the runner); plain-`main` test harness. |
+| `cpp` | ✅ | Header-only `kylinkeystore.hpp`, runtime `LoadLibrary`/`dlopen`; `test/test.cpp`. |
+| `swift` | ⚠️ | Sources + runner + XCTest delivered; `swift build`/`swift test` deferred (no `swiftc` on host); Windows loader fail-closed — see [`swift/README.md`](swift/README.md). |
+| `kotlin` | ✅ | JNA (+ gson in the runner), offline embeddable compiler; plain-`main` test harness. |
+| `dart` | ✅ | `dart:ffi` + `package:ffi`; `dart test` suite (12 tests). |
 
 ## Rust
 
@@ -59,7 +59,123 @@ if err == nil {
 `*Secret` renders as `****` through `String` / `GoString` and implements no
 serialization interface.
 
-### Library resolution
+## Python
+
+```python
+import kylinkeystore as ks
+
+ks.set("appid.secretid", secret)
+stored = ks.get("appid.secretid")   # raises KylinKeystoreError(code="not_found")
+signing_key = stored.expose()       # the only reader
+```
+
+`ctypes` over the C ABI, standard library only. `str` / `repr` render `****`.
+
+## Node
+
+```js
+const ks = require('@kylinlab/kylinkeystore'); // in-repo: require('./wrappers/node')
+
+ks.set('appid.secretid', secret);
+const stored = ks.get('appid.secretid'); // throws KylinKeystoreError, err.code
+const signingKey = stored.expose();      // the only reader
+```
+
+A raw N-API **C** addon with **zero npm dependencies** — `npm run build`
+compiles it with the npm-bundled node-gyp, no install step. The addon doubles
+the `get()` buffer in C (1 KiB → 16 MiB) and wipes it before free; `Secret`
+renders `****` through `toString` / `toJSON` / `util.inspect`.
+
+## Java
+
+```java
+KylinKeystore.set("appid.secretid", secret);
+try {
+    KylinKeystore.Secret stored = KylinKeystore.get("appid.secretid");
+    String signingKey = stored.expose();      // the only reader
+} catch (KylinKeystore.KylinKeystoreError e) {
+    if (e.code().equals(KylinKeystore.CODE_NOT_FOUND)) {
+        // not stored yet
+    }
+}
+```
+
+JNA over the C ABI (gson is used by the conformance runner only). `Secret`
+has no `toString`/serialization surface that reveals the value — `expose()`
+is the only reader.
+
+## Kotlin
+
+```kotlin
+import ai.kylinlab.kylinkeystore.get
+import ai.kylinlab.kylinkeystore.set
+
+set("appid.secretid", secret)
+val stored = get("appid.secretid") // throws KylinKeystoreException(code = ...)
+val signingKey = stored.expose()   // the only reader
+```
+
+The same JNA binding shape as Java with an idiomatic top-level API;
+`toString()` renders `****`.
+
+## C++
+
+Header-only `kylinkeystore.hpp` — includes, links nothing, resolves and loads
+the library at runtime:
+
+```cpp
+#include <kylinkeystore.hpp>
+
+kylinkeystore::set("appid.secretid", secret);
+try {
+    auto stored = kylinkeystore::get("appid.secretid");
+    std::string signing_key = stored.expose(); // the only reader
+} catch (const kylinkeystore::Error &e) {
+    if (e.code() == "not_found") {
+        // not stored yet
+    }
+}
+```
+
+`kylinkeystore::Error::code()` carries the shared stable code;
+`Secret::expose()` is the only reader.
+
+## Dart
+
+```dart
+import 'package:kylinkeystore/kylinkeystore.dart';
+
+set('appid.secretid', secret);
+try {
+  final stored = get('appid.secretid');
+  final signingKey = stored.expose(); // the only reader
+} on KylinKeystoreError catch (e) {
+  if (e.code == 'not_found') {
+    // not stored yet
+  }
+}
+```
+
+`dart:ffi` at runtime (+ `package:ffi` for pointer helpers); `toString()`
+renders `****`.
+
+## Swift
+
+```swift
+import KylinKeystore
+
+try set("appid.secretid", secret)
+let stored = try get("appid.secretid") // throws KylinKeystoreError(code:)
+let signingKey = stored.expose()       // the only reader
+```
+
+A pure-Swift SPM package that loads the core at runtime (`dlopen`/`dlsym` on
+macOS/Linux). Sources, XCTest suite, and the conformance runner are delivered;
+**`swift build` / `swift test` are deferred** (no Swift toolchain on the
+Windows dev host) and the Windows runtime loader is a deliberate fail-closed
+stub — see [`swift/README.md`](swift/README.md).
+
+## Library resolution
 
 The C-ABI wrappers share one library-resolution contract, first match wins:
 
@@ -75,13 +191,54 @@ The Go Unix binding resolves symbols with `dlopen`/`dlsym`, so the library is
 The Rust facade is different by design: it links the `kylinkeystore` core crate
 directly, so there is no shared library and no resolution step.
 
+## Shared guard order
+
+Two inputs are rejected by every wrapper before the keystore is touched:
+
+- an embedded NUL byte (the C ABI is NUL-terminated) → `invalid_arg`;
+- input that is not valid UTF-8 — a lone surrogate in the JS/Dart/Java/Kotlin
+  string model, invalid UTF-8 bytes in the C++/Python byte model →
+  `invalid_utf8`. (Rust and Swift have no counterpart: their string types
+  cannot hold a lone surrogate.)
+
+When an argument contains **both** defects, the guards are checked in
+language-internal order — NUL first in Node/Java/Kotlin/C++, UTF-8 first in
+Python/Dart — so only unambiguous inputs are part of the cross-language
+contract, and the conformance suite tests exactly those.
+
 ## Testing
 
 ```bash
-cargo test --workspace                 # core + Rust wrapper round-trip tests
-cd wrappers/go && go test ./...        # Go wrapper round-trip tests
-python test/runners/conformance.py --lang rust --lang go
+cargo test --workspace                          # core + Rust wrapper tests
+cd wrappers/go && go test ./...                 # Go wrapper tests
+python -m unittest discover -s wrappers/python  # Python wrapper tests
+cd wrappers/dart && dart test                   # Dart wrapper tests
+cd wrappers/node && npm run build && npm test   # Node addon build + tests
+
+# Cross-language gate: builds the core, then drives every registered runner.
+python test/runners/conformance.py --lang rust --lang go --lang python \
+    --lang dart --lang cpp --lang java --lang kotlin --lang node
 ```
+
+The C++ / Java / Kotlin unit harnesses are plain-`main` programs on purpose —
+no test framework, so each builds offline with only its runtime dependencies.
+Compile recipes live in the harness header comments; in short:
+
+- **C++** (MSVC, from `wrappers/cpp`): first `mkdir %TEMP%\kylinkeystore\cpp-test`
+  (a missing `/Fe` directory fails with C1083), then
+  `cl /nologo /std:c++17 /EHsc /utf-8 /Iinclude /I..\..\core\include
+  /Fe:%TEMP%\kylinkeystore\cpp-test\test.exe
+  /Fo:%TEMP%\kylinkeystore\cpp-test\test.obj test\test.cpp` (run the exe with
+  cwd = `wrappers/cpp`; full form in the `test.cpp` header)
+- **Java**: `javac -encoding UTF-8 -cp "$JNA_JAR:$GSON_JAR" -d <temp-classes>
+  <java-sources>`, then
+  `java -cp <temp-classes>;$JNA_JAR ai.kylinlab.kylinkeystore.KylinKeystoreTest`
+- **Kotlin**: compile with the offline `kotlin-compiler-embeddable` (plus
+  stdlib/annotations/trove4j), then
+  `java -cp <temp-classes>;<stdlib>;<jna>;<gson>
+  ai.kylinlab.kylinkeystore.KylinKeystoreTestKt`
+- **Swift**: `swift test` on a host with a Swift toolchain
+  (deferred — see [`swift/README.md`](swift/README.md)).
 
 The conformance runner is the cross-language gate; see
 [`../test/README.md`](../test/README.md).
