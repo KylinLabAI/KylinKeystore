@@ -1,0 +1,77 @@
+# cleanup-template.yml — Auto Cleanup Artifacts & Caches
+#
+# Runs in the SOURCE repo (all CI/CD lives here by design):
+#   - artifacts/caches: GH_CI_CLEANUP_TOKEN (PAT, actions:write). Scheduled
+#     runs get a read-only GITHUB_TOKEN, so a PAT is required.
+#
+# Cache boundary (OutputFolder §6.3): the ONLY cache an app repo should create is
+# `build/.cache`. Deleting "every cache older than 1 day" is an anti-pattern — it
+# evicts caches other workflows still need and slows every subsequent run. Scope
+# the deletion to this repo's `build-cache-*` keys and to a retention window that
+# is actually stale (7 days), and NEVER touch KylinArtifacts (see below).
+
+name: Auto Cleanup Artifacts & Caches
+
+on:
+  schedule:
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Delete old artifacts (older than 1 day)
+        env:
+          GH_TOKEN: ${{ secrets.GH_CI_CLEANUP_TOKEN }}
+        run: |
+          echo "Fetching all artifacts..."
+          artifacts=$(gh api --paginate repos/${{ github.repository }}/actions/artifacts --jq '.artifacts[] | select(.expired == true) | .id')
+          
+          if [ -z "$artifacts" ]; then
+            echo "No expired artifacts found."
+            exit 0
+          fi
+          
+          echo "Deleting expired artifacts:"
+          echo "$artifacts" | while read -r id; do
+            [ -z "$id" ] && continue
+            echo "Deleting artifact ID: $id"
+            gh api -X DELETE repos/${{ github.repository }}/actions/artifacts/$id
+          done
+          echo "Artifacts cleanup completed."
+
+      # Scoped, NOT indiscriminate: only this repo's `build/.cache` entries
+      # (`build-cache-*` keys) older than the retention window. Never delete
+      # caches belonging to other workflows/toolchains, and never delete
+      # KylinArtifacts assets (owned by the central store's `clean.py
+      # --prune-daily --keep-latest 2`).
+      - name: Delete stale build caches (scoped to build/.cache keys)
+        env:
+          GH_TOKEN: ${{ secrets.GH_CI_CLEANUP_TOKEN }}
+        run: |
+          RETENTION_DAYS=7
+          STALE_BEFORE=$(date -u -d "${RETENTION_DAYS} days ago" '+%Y-%m-%dT%H:%M:%SZ')
+          echo "Threshold: ${STALE_BEFORE} (key prefix: build-cache-, window: ${RETENTION_DAYS}d)"
+
+          caches=$(gh api --paginate repos/${{ github.repository }}/actions/caches --jq \
+            '.actions_caches[]
+             | select(.created_at < "'"$STALE_BEFORE"'")
+             | select((.key // "") | startswith("build-cache-"))
+             | .id')
+
+          if [ -z "$caches" ]; then
+            echo "No stale build caches found — nothing to delete."
+            exit 0
+          fi
+
+          echo "Deleting stale build caches:"
+          echo "$caches" | while read -r id; do
+            [ -z "$id" ] && continue
+            echo "Deleting cache ID: $id"
+            gh api -X DELETE repos/${{ github.repository }}/actions/caches/$id
+          done
+          echo "Scoped cache cleanup completed."

@@ -29,15 +29,20 @@ command-line arguments, and never prints or logs a secret value.
 
 ### Build entry
 
-N/A — no build entry yet; `app-release-build-script-creator` fills this when
-`scripts/build.py` is added.
+```bash
+python3 scripts/build.py build          # host-native build
+python3 scripts/build.py test           # build + every suite this machine can run
+python3 scripts/build.py build --strict # release semantics: missing toolchain = failure
+```
+
+Single entrypoint for every language — see [`scripts/README.md`](scripts/README.md).
 
 ### First run
 
 ```bash
 git clone https://gitee.com/KylinLab/KylinKeystore.git
 cd KylinKeystore
-cargo test --workspace
+python3 scripts/build.py test
 ```
 
 ## Project Structure
@@ -49,7 +54,7 @@ cargo test --workspace
 - `examples/` — minimal integration demos (`core_only_rust/`, `go_with_cabi/`).
 - `scripts/` — build / package / artifact-pull entry points.
 - `docs/` — `references.md` pointer plus symlinks into the centralized doc repo.
-- `dist/` — centralized distribution output (git-ignored).
+- `build/` — single build/artifact root: staging, packaged `build/dist/`, caches (git-ignored).
 
 ## Usage
 
@@ -102,14 +107,12 @@ Secret names are namespaced by the consuming app, e.g. `senbox.feishu`,
 ## Development
 
 ```bash
-cargo test --workspace        # core + Rust wrapper tests
-cargo fmt --check
-cargo clippy --workspace --all-targets
+python3 scripts/build.py test               # unified gate: build + every runnable suite
+python3 scripts/build.py test --lang rust   # one language
+python3 scripts/build.py build --strict     # release semantics
 
-cd wrappers/go && go test ./...                 # Go wrapper tests
-python test/runners/conformance.py --lang rust --lang go --lang python \
-    --lang dart --lang cpp --lang java --lang kotlin --lang node
-# per-language wrapper tests: see wrappers/README.md#testing
+cargo fmt --check && cargo clippy --workspace --all-targets   # core lint only
+# per-language wrapper notes: see wrappers/README.md and scripts/README.md
 ```
 
 ## Contributing

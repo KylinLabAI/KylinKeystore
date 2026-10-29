@@ -48,7 +48,8 @@ npm-bundled node-gyp (`NODE_GYP_JS` overrides the script path).
 python test/runners/conformance.py --lang rust --lang go --lang python \
     --lang dart --lang cpp --lang java --lang kotlin --lang node
 
-# Skip the cargo build when target/ is already fresh.
+# Skip the build when build/<platform>/<config>/ is already fresh (scripts/build.py
+# redirects cargo output there via CARGO_TARGET_DIR — never a second target/ root).
 python test/runners/conformance.py --lang rust --no-build
 
 # A single language (`--lang` choices are data-driven from the RUNNERS table).
@@ -56,8 +57,10 @@ python test/runners/conformance.py --lang python
 ```
 
 The orchestrator resolves the core library in this order: `KYLINKEYSTORE_LIB`,
-then `target/{release,debug}[/deps]/<lib>` inside the repo. It exports the
-resolved absolute path as `KYLINKEYSTORE_LIB` for every runner.
+then `build/<platform>/<config>/obj/cargo/<triple>/{release,debug}/<lib>` inside
+the repo (the layout `scripts/build.py` produces; legacy `target/` walk-ups stay
+as a harmless fallback). It exports the resolved absolute path as
+`KYLINKEYSTORE_LIB` for every runner.
 
 ## Fixture schema
 

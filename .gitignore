@@ -14,8 +14,9 @@
 docs/engineering
 docs/production
 
-# Rust
-target/
+# Rust: cargo is redirected via CARGO_TARGET_DIR into build/<platform>/<config>/obj
+# (scripts/build.py), so a stray `target/` is NOT ignored — it must show up in
+# `git status` (fleet precedent: KylinASR). Use the build entry point.
 
 # Wrapper build artifacts
 node_modules/
@@ -23,6 +24,9 @@ node_modules/
 DerivedData/
 .gradle/
 *.class
+# SwiftPM keeps its package graph + build products inside wrappers/swift
+.swiftpm/
+.build/
 
 # Python bytecode caches (wrapper tests + orchestrator runs)
 __pycache__/
@@ -33,11 +37,9 @@ __pycache__/
 /.cache/
 /vendor/
 
-# SDK (centralized dist/build)
-dist/packages/*
-!dist/packages/.gitkeep
-dist/build/*
-!dist/build/.gitkeep
-dist/out/*
-!dist/out/.gitkeep
+# The single build output root (OutputFolder §0): per-platform intermediates
+# under build/<platform>/<config>/, the delivery-staging root build/dist/ and
+# the KylinArtifacts auto-provisioning clone under build/.cache/. The old
+# root-level dist/ was deleted in favour of this one root — a second live
+# artifact root keeps `clean` from ever fully cleaning.
 /build/

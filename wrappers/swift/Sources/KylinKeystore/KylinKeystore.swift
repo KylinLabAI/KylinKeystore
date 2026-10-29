@@ -330,7 +330,7 @@ public func get(_ name: String) throws -> Secret {
             lengthPointer.initialize(to: 0)
             defer {
                 // Wipe before free: this buffer held value bytes.
-                buffer.assign(repeating: 0, count: capacity)
+                buffer.update(repeating: 0, count: capacity)
                 buffer.deallocate()
                 lengthPointer.deallocate()
             }
@@ -387,13 +387,13 @@ public func backendName() throws -> String {
                 guard let base = pointer.baseAddress else { return "" }
                 return String(cString: base)
             }
-            buffer.assign(repeating: 0, count: capacity)
+            for index in buffer.indices { buffer[index] = 0 }
             return text
         }
         if code != cErrBufferTooSmall || capacity >= 4096 {
             throw ksError(code: code, op: "backendName", api: api)
         }
-        buffer.assign(repeating: 0, count: capacity)
+        for index in buffer.indices { buffer[index] = 0 }
         capacity *= 2
     }
 }
