@@ -1,0 +1,250 @@
+# kylinkeystore in-repo build script
+
+The **single build entry point** shared by local + CI. The command an engineer runs locally is exactly
+what the CI runner runs (ScriptContract §0 / §2; Engine §4.1).
+
+Recommended path: `scripts/build.py` — the only accepted filename (legacy aliases such as `build.sh`
+must not be reintroduced; see Engine §2 / ScriptContract §0).
+
+## Subcommands (ScriptContract §2; `dev` is optional)
+
+| Call | Purpose | Network |
+|------|---------|:---:|
+| `build build --platform <p> --version <v> [--lang …] [--strict]` | build; artifacts land in `build/<p>/<c>/` | No |
+| `build test [--lang …] [--strict]` | per-language unit suite + cross-language conformance | No |
+| `build clean[:artifact\|:obj\|:cache\|:all]` | graded cleanup | No |
+| `build package --platform <p> --version <v> [--allow-cross]` | collect + rename by asset name, land in `build/dist/` (delivery staging root) | No |
+| `build publish …` | build + publish to KylinArtifacts (the only step that necessarily touches the network) | Yes |
+
+`dev` is omitted entirely: this repo has no dev/hot-reload loop and therefore no `dev` subcommand.
+No `fail()` placeholder, no dead subcommand.
+
+## Parameters (ScriptContract §3)
+
+| Parameter | Rule | Anchor |
+|-----------|------|--------|
+| `--lang` | language subset (see *Languages* below for the full value set and each one's output) | §3.1 |
+| `--platform` | `any` or `<os>-<arch>`; defaults to host-native (`auto`) — CI always pins it explicitly; anything outside the set errors directly, no silent downgrade | §3.2 |
+| `--version` | CI passes an exact v-prefixed version, strictly consistent with the source tag; when omitted, read the repo package manifest (a `dev` fallback is an anti-pattern) | §3.3 |
+| `--strict` | **required for CI**: missing toolchain = fatal; also makes the tag == manifest gate fatal; local best-effort (prints `skip [lang]`) | §3.4 |
+| `--allow-cross` | open non-host-native targets within the Engine §3 matrix. **Never required for `--platform any`** (host-independent, nothing to cross-compile) | §3.2 |
+| `--dry-run` | run with **zero side effects** — no install, no write, no delete, no network. Every side-effecting helper (`run` / `rmtree` / `ensure_layout` / `copy2` / `copy_tree`) branches on it, so the entry point can be run every day cheaply (Build Entry Contract improvement, B5) | §0 |
+| `--no-install` | skip the install step (threaded to `run_step()`; a step that has nothing to install honors it implicitly) | §0 |
+| `--no-package` | skip the package/collect step (no artifact copy into `build/dist`) | §0 |
+| `--no-sdk` | skip SDK consumption (this repo IS the SDK, so nothing to skip) | §0 |
+
+### Languages (`--lang`)
+
+Full value set: `rust cpp python go swift dart node java kotlin`.
+
+| `--lang` | `build` produces | `test` runs | Asset token |
+|---|---|---|---|
+| `rust` | the native core slice `<os>-<arch>` | `cargo fmt --check` + `cargo clippy -D warnings` + `cargo test --workspace` | — (core slice carries no language segment) |
+| `cpp` | `cplusplus-any` wrapper | conformance only (no standalone suite) | `cplusplus` |
+| `python` | `python-any` wrapper | `unittest discover` + conformance | `python` |
+| `go` | `go-any` wrapper | `go test ./...` + conformance | `go` |
+| `swift` | `swift-any` wrapper | `swift build` + `swift test` (no conformance runner — covered by its own suite, skipped loudly) | `swift` |
+| `dart` | `dart-any` wrapper | `dart pub get` + `dart test` + conformance | `dart` |
+| `node` | `js-any` wrapper (plain-JS npm package) | `npm run build` + `npm test` + conformance | `js` |
+| `java` | `java-any` wrapper | conformance only | `java` |
+| `kotlin` | `kotlin-any` wrapper | conformance only | `kotlin` |
+
+Tokens follow `app-release-build-script-creator/references/lang-token-map.md`: the store slot grammar
+allows only lowercase letters and digits, so `cpp` must be `cplusplus` (never `c++`) and the plain-JS
+`node` wrapper ships as `js` (never the `ts` dual target). Both are legal store slots and are emitted
+verbatim — never collapsed onto a bare `any`.
+
+## Recorded decisions
+
+These are the repo-specific decisions a reader of `build.py` should not have to re-derive.
+
+- **`rust` stages no `rust-any` asset.** `wrappers/rust` is a *path-dependency crate* over `core/`
+  (`kylinkeystore = { path = "../../core" }`), so it links the core directly and has no C-ABI boundary.
+  A `rust-any` asset would therefore ship a **copy of the compiled core** inside a wrapper — exactly
+  what the thin-wrapper gate (`_assert_thin`, SDK architecture §2) forbids. `--lang rust` produces the
+  native core slices instead. Exposing the crate to consumers is the workspace path-dependency's job,
+  not a store asset's.
+- **Two-layer model (SKILL.md B.4b).** The Rust core is compiled per platform into a core slice
+  (`include/` + `lib/`), and every language wrapper is compiler-free glue that ships its sources plus
+  `core/include/kylinkeystore.h`. A consumer resolves the matching core slice at install time.
+- **Wrapper staging is `--platform any` only.** A `-any` wrapper is platform-independent by definition
+  (PackageConfig §4), so compiling and archiving it once per platform matrix row would produce N
+  byte-identical assets. `build --platform <os>-<arch>` prints `skip [<lang>]` for each wrapper and
+  stages only the core slice; the `any` row stages all eight wrappers on one runner.
+- **`--platform any` skips the toolchain gate.** ScriptContract §3.4 is about a *missing compiler*,
+  and the `any` row compiles nothing, so `select_langs()` is called with `probe=False` there (the
+  toolchain check does not run at all; `--strict` semantics are otherwise untouched).
+- **The core target triple is always pinned** via `CORE_TRIPLES` (`--target <triple>`), never inferred
+  from the host (ScriptContract §6.2). `CARGO_TARGET_DIR` points at
+  `build/<p>/<c>/obj/cargo`, so cargo never writes a second `target/` root into the source tree.
+- **`test` forces the debug profile on demand.** `ensure_core_library()` looks for the requested
+  config's library first and builds the debug profile when absent, which keeps `build --config
+  release` + `test` a two-command local loop without a second full release build. Every wrapper suite
+  loads that one library through `KYLINKEYSTORE_LIB`.
+- **The local direct-connect hint points at the staged slice.** After a build the script prints
+  `KYLINKEYSTORE_LIB=build/<p>/<c>/stage/core/lib` — the directory holding the built shared
+  library (plus its static sibling) that every wrapper and conformance runner can load directly.
+- **`linux-arm64` / mobile / wasm are not producible.** This repo has no mobile, ohos or wasm
+  wrapper, so `resolve_platform()` rejects those slugs at *argument* time with a one-line reason
+  (`PRODUCIBLE_PLATFORMS`) instead of dying mid-build on a missing toolchain.
+- **`PACKAGE_SOURCES = ("pkg",)`** — the core slice and every wrapper are already wrapped into
+  version-stamped tarballs in `pkg/`, so `package` must not re-collect the intermediate `.dylib` /
+  `.so` / `.a` sitting in `bin`/`lib`.
+- **The single artifact root is `build/`.** The old root `dist/` (README + `{build,out,packages}`
+  `.gitkeep`) was deleted; `/build/` is the only ignore rule. A second live artifact root keeps a
+  `clean` from ever fully cleaning (OutputFolder §0). Symmetrically, the `target/` rule was removed so
+  a stray cargo output shows in `git status`.
+- **A local `publish` needs a converged `build/dist/`.** `_assert_release_completeness` (U-4) fails on
+  any missing `EXPECTED_RELEASE_SLOTS` entry **regardless of `--strict`**, because a partial release
+  would ship an SDK without a platform or a binding. So `publish` on one machine only succeeds after
+  the four core slices and eight wrappers have been gathered into `build/dist/` — which is what the CI
+  convergence step does. The gate is why the accidental-partial-release class of defect cannot happen
+  silently.
+- **`EXPECTED_RELEASE_SLOTS` = 12** (4 core slices + 8 thin wrappers): `darwin-x64`, `darwin-arm64`,
+  `linux-x64`, `windows-x64`, `cplusplus-any`, `python-any`, `go-any`, `swift-any`, `dart-any`,
+  `js-any`, `java-any`, `kotlin-any`.
+- **External `<AppName>-SDK` release repo + Gitee mirror are omitted.** No `config.yaml` declares
+  `github-release` / `gitee-release` channels for this app, and the current pipeline is
+  KylinArtifacts-only, so the workflows publish to the store only.
+- **`app-release-artifact-gate` is not inlined in YAML.** Its path cannot be verified on a runner;
+  asset naming and structure are enforced in code instead by `publish` (`ASSET_NAME_RE`,
+  `_assert_thin`, `_assert_release_completeness`).
+- **`kylinartifacts.json` dependency closure.** Each staged tarball carries an in-package
+  `kylinkeystore.json` written **last** by `write_product_metadata()`, recording the version, platform
+  and per-file sha256 so a consumer's `kyart install` resolves the whole dependency closure from its
+  top-level declaration alone (PackageConfig §6.6). This repo declares no runtime dependency, so the
+  `dependencies` field is omitted and older consumers keep working.
+
+## `--version` manifest resolution (ScriptContract §3.3)
+
+With `--version` omitted the script probes the repo's **own** package manifests in this order and takes
+the first compliant, `v`-normalized hit — `kylinartifacts.json`, `package.json`, `Cargo.toml`,
+`pyproject.toml`, `pubspec.yaml`, `build.gradle(.kts)`, `pom.xml`, `*.csproj`.
+
+This repo resolves from the root `Cargo.toml` (`[workspace.package] version`) ⇒ **`v0.1.0`**. The
+wrapper manifests are **deliberately not probed**: `wrappers/dart/pubspec.yaml`, `wrappers/node/
+package.json` and `wrappers/python` each carry their own version, and any of them drifting from the
+workspace version would silently publish a differently-named release.
+
+The second probe tier covers a repo whose source of truth is a one-line version file (`VERSION`,
+`version.txt`, `<product>.version`, `<product_with_underscores>.version`), and the last resort is the
+repo's own latest `v*` git tag — reported with a warning so the ambiguity stays visible. Nothing
+available → **hard failure** (never a silent `dev`).
+
+## Tag == manifest gate (Engine §3 / ScriptContract §3.3)
+
+When `--version` IS supplied (CI always forwards the source tag), the script compares it against
+**every** probed manifest: the release core of the tag (`v1.2.0-rc1` → `1.2.0`) must equal the release
+core each manifest declares. A mismatch is a **warning** locally and **fatal** under `--strict` — so
+CI fails a drifting tag while a developer mid-bump is not blocked. The gate lives in the script (one
+implementation for local + CI); ci.yml must NOT inline a version comparison.
+
+## `package` sources (`PACKAGE_SOURCES`, OutputFolder §0)
+
+`package` collects **only** the subdirectories listed in `PACKAGE_SOURCES`. This repo narrows it to
+`("pkg",)` so the intermediate `.dylib` / `.so` / `.a` left in `bin`/`lib` are never published as if
+they were assets. A staged file that already carries the canonical asset name (including a
+`<language>` segment) is copied **verbatim**; only un-named files are renamed to the App form, and
+compound extensions are preserved (`.tar.gz` never collapses to `.gz`).
+
+## Local publish caveat
+
+`publish` on a single machine is expected to fail with `incomplete release: missing required slot(s)`
+unless `build/dist/` already holds all twelve assets. That is the U-4 gate doing its job, not a defect
+in the build — gather the four core slices (one per platform) and the eight `-any` wrappers into
+`build/dist/` first. In CI the matrix builds each row and the convergence step merges them.
+
+## `publish` environment (ScriptContract §2.5)
+
+`publish` is the ONLY network step and the ONLY publish endpoint; it attaches `--release-type` itself
+(`-rcN` ⇒ `non-official`) so callers never pass it (Engine §4.4). It publishes every
+`build/dist/<product>-<version>-*` asset, deriving `--platform` from the filename. Resolution order
+for the KylinArtifacts CLI is the explicit `--kylinartifacts-dir`, then env `KYLINARTIFACTS_DIR`, then
+`$KYLIN_OPC_DIR/KylinArtifacts`, then auto-provisioning into `build/.cache/kylinartifacts` — it is
+**not** a package-manager install.
+
+> **Caution when testing `publish` locally:** a `--kylinartifacts-dir` that does not contain
+> `scripts/kyart.py` is silently skipped by the resolution, and the next candidate (the auto-provision
+> clone of the real repo) is used instead. Point the flag at a directory whose `scripts/kyart.py`
+> really is a stub, and unset `KYLINARTIFACTS_DIR` when proving the run offline.
+
+## `--strict` two-tier semantics (ScriptContract §3.4)
+
+| Mode | When toolchain missing | Usage |
+|------|------------------------|-------|
+| default (local) | prints `skip [lang]`, continues with other languages | runs on any machine |
+| `--strict` (CI) | **fatal error**, fails immediately | ensures CI is not "green but missing pieces" |
+
+## `clean` gradient (OutputFolder §6.2)
+
+| Form | Action | Clears `build/.cache` |
+|------|--------|:---:|
+| `clean` (default) | `rm -rf build/<p>/<c>` | **No** |
+| `clean:artifact` | clears `bin` / `lib` / `pkg` / `stage` / `build/dist` (delivery staging root) | **No** |
+| `clean:obj` | clears `obj` / `gen` | **No** |
+| `clean:cache` | `rm -rf build/.cache` | Yes (only this tier, and explicit) |
+| `clean:all` | `rm -rf build` | Yes (full restart) |
+
+> Red line: the default `clean` **must not** delete `build/.cache`, otherwise every clean triggers a
+> full re-download of dependencies.
+
+## Output layout (OutputFolder §0 / §2)
+
+```
+build/
+├─ .cache/kylinartifacts/             # auto-provisioned KylinArtifacts tooling cache
+├─ dist/                              # SINGLE delivery-staging root: output of package, input of publish
+└─ <platform>/<config>/{gen,obj,lib,bin,stage,test,pkg}   # per-platform build + packaging intermediates
+```
+
+## host → target matrix (Engine §3 · sole authority)
+
+| Build host | Buildable / publishable targets |
+|---|---|
+| macOS | `darwin-arm64` `darwin-x64` `ios-arm64` `ios-sim-*` `android-arm64` `linux-x64` `linux-arm64` `ohos-arm64` `wasm32` |
+| Windows | `windows-x64` `windows-arm64` `android-arm64` `linux-x64` `linux-arm64` `ohos-arm64` `wasm32` |
+| Linux | `linux-x64` `linux-arm64` `android-arm64` `ohos-arm64` `wasm32` |
+
+`wasm32` / `ios-sim-*` are **build-time** slugs only, and **never enter asset names** (Engine §3
+"build-time vs publish-time").
+
+`any` (platform-independent assets, ScriptContract §4 / PackageConfig §2) is **host-independent**:
+every host builds it and it never needs `--allow-cross`, so it is deliberately absent from the three
+rows above (which list only `<os>-<arch>` targets).
+
+**This repo only produces** `any`, `darwin-x64`, `darwin-arm64`, `linux-x64`, `windows-x64` —
+`resolve_platform()` rejects everything else at argument time.
+
+## CI wiring (Engine §4.1 / §6.1)
+
+The workflow YAML only does thin orchestration: triggers, matrix→script-parameter mapping, secrets,
+publish glue. Every build/test step is a single line `build <cmd>` and **must carry `--strict`**; the
+full YAML text yields **0 hits** when searching for `g++` / `npm run` / `cargo build` / `gradle` /
+`swift build`.
+
+## How `run_step()` is implemented
+
+Signature: `run_step(lang, phase, root, platform_slug, config, version="", strict=False)` — `version`
+is the SAME v-prefixed version `package` / `publish` use, so a version-stamped artifact is named
+identically by all three subcommands (Engine §4.3). It stays a thin wrapper with zero business logic.
+
+`build`
+- `rust` → `build_core()` (cargo `--locked --target <triple>`, `CARGO_TARGET_DIR` redirected) then
+  `stage_core_slice()`: `core/include/kylinkeystore.h` + the shared and static libraries, in-package
+  metadata written last, tarred to `pkg/<product>-<version>-<platform>.tar.gz` + `.sha256`.
+- every wrapper → `stage_wrapper_any()`: the wrapper tree minus local toolchain caches
+  (`WRAPPER_IGNORE`), plus `include/kylinkeystore.h` (the single cross-language contract), metadata,
+  tarred to `pkg/<product>-<version>-<language>-any.tar.gz` + `.sha256`. **Nothing is compiled.**
+
+`test`
+- `rust` → `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D
+  warnings`, `cargo test --workspace --locked` (the repo quality bar, AGENTS.md).
+- `go` / `python` / `node` / `dart` / `swift` → the wrapper's own unit suite.
+- `cpp` / `java` / `kotlin` → no standalone suite; covered by the conformance runner.
+- the cross-language conformance suite is driven **once** for the whole language set by `cmd_test`
+  (`_conformance()`), against the one core library `ensure_core_library()` guarantees.
+
+**Prerequisite scope.** Platform-sensitive prerequisites are declared inside the one branch that needs
+them, never hoisted into a shared prologue (B1(c) / B8): the Rust triple lives in `build_core()`, the
+bytecode redirect lives in `test_python()`, and the node-gyp output directory stays inside the
+wrapper's own (already ignored) `build/`.

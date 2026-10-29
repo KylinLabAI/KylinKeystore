@@ -103,7 +103,8 @@ files gitignored and never commit them.
   copy the output buffer into a native type. No rules, no storage logic.
 - **`core/include/kylinkeystore.h` is the single cross-language contract** —
   changing a signature is a breaking change for every wrapper.
-- **`dist/` is the single distribution root**; **`test/` is centralized**.
+- **`build/` is the single build & distribution root** (`build/dist/` holds the
+  packaged assets); **`test/` is centralized**.
 - **Do NOT reorganize, rename, or flatten the generated tree.**
 
 ## Security Invariants (non-negotiable)
@@ -125,11 +126,11 @@ secrets and must not be stored here.
 ### Unified Build
 
 <!-- BUILD-ENTRY:START -->
-<!-- BUILD-ENTRY:UNFILLED build-cmd -->
-<!-- BUILD-ENTRY:UNFILLED dev-build-cmd -->
-<!-- BUILD-ENTRY:UNFILLED release-build-cmd -->
-<!-- BUILD-ENTRY:UNFILLED build-output-dir -->
-> To be filled by app-release-build-script-creator when scripts/build.py is generated.
+- `python3 scripts/build.py build`
+- `python3 scripts/build.py test`
+- `python3 scripts/build.py build --strict`
+- `build/`
+
 <!-- BUILD-ENTRY:END -->
 
 - Single entrypoint: use it from the repo root; do not hand-run `cargo build`.
@@ -139,9 +140,11 @@ secrets and must not be stored here.
 
 ### SDK / Tool Detection & Install
 
-- Required: Rust stable (`cargo` / `rustc` 1.98 verified); no external CLIs.
+- Required: Rust stable (`cargo` / `rustc` 1.98 verified); no external CLIs for
+  the core. Each wrapper's toolchain is detected by `scripts/build.py` (see
+  `scripts/README.md`) and only needed for that language's suite.
 - Detect before build: `cargo --version` and `rustc --version`; a missing
   toolchain fails closed with the install hint — no silent fallback.
 - Install: Rust via `rustup`, or `~/dev-tools` for a pinned toolchain. Platform
   keystore libraries (`libsecret` on Linux) come from the platform package manager.
-- Installed artifacts stay under `target/` and `dist/` (gitignored).
+- Installed artifacts stay under `build/` (gitignored); `clean` removes it.

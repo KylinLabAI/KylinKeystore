@@ -1,0 +1,411 @@
+# ci.yml — INTERNAL TEST ENV (Stage J, J-0) — thin orchestration (KylinKeystore SDK shape)
+#
+# READ THIS FIRST: every build / test / package / publish step is EXACTLY ONE call
+# to the in-repo build script `scripts/build.py` — the YAML never inlines a
+# language build command (Engine §4.1 / ScriptContract §6.1).
+#
+# SDK shape (B.4b two-layer model): 12 release slots =
+#   - 4 native core slices (darwin-x64, darwin-arm64, linux-x64, windows-x64),
+#     built by the `--lang rust` rows (the core is the only compiled layer);
+#   - 8 compiler-free `<language>-any` wrappers (cplusplus, python, go, swift,
+#     dart, js, java, kotlin), staged on ONE `platform: any` row — staging
+#     copies sources + the C header, so it needs no language toolchain.
+#
+# Tag separation (critical):
+#   - dispatched vX.Y.Z-rcN tag (pre-release) -> test packages + publish to
+#     KylinArtifacts (internal QA channel, THIS file) — NEVER a GitHub prerelease
+#     on the source repo, NEVER Gitee, never a product Release repo
+#   - dispatched v* tag (no -rc) -> official release via release.yml — never here
+#
+# Cache boundary: only `build/.cache` is cached (OutputFolder §6.3).
+
+name: CI — Internal Test Environment
+
+on:
+  # Manual trigger ONLY — tag auto-trigger is disabled (app-ci-workflow-creator).
+  # The tag is checked out via `ref:` in the build jobs; create it first:
+  #   git tag -a vX.Y.Z-rcN -m 'release notes' && git push origin vX.Y.Z-rcN
+  workflow_dispatch:
+    inputs:
+      RELEASE_TAG:
+        description: 'Pre-release tag to test & publish, e.g. v0.1.0-rc1 (must match v*-rc*)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.inputs.RELEASE_TAG }}
+  cancel-in-progress: true
+
+env:
+  RELEASE_TAG: ${{ github.event.inputs.RELEASE_TAG }}
+  PRODUCT: kylinkeystore          # lowercase kebab slug; no PascalCase / spaces
+  SCRIPT: scripts/build.py        # in-repo build script (local + CI single entrypoint)
+
+jobs:
+  # ------------------------------------------------------------------
+  # Quality gate — runs only for a dispatched pre-release (vX.Y.Z-rcN) tag.
+  # The `RELEASE_TAG` input alone is NOT sufficient validation: EVERY job below
+  # additionally guards with `if: contains(... '-rc')` (Rule 1.1 / Step 2).
+  # Every suite hits the REAL OS keystore, so each row needs a working
+  # keystore service (macOS Keychain / Windows Credential Manager are preinstalled;
+  # Linux needs gnome-keyring + a D-Bus session, provisioned in the test step).
+  # ------------------------------------------------------------------
+  test:
+    name: Test (${{ matrix.os }})
+    if: contains(github.event.inputs.RELEASE_TAG, '-rc')
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # `langs` MUST be passed EXPLICITLY per runner. Under `--strict` a binding
+        # whose toolchain is absent is a FATAL error — not a skip — so a bare
+        # `test --strict` fails on a runner that lacks a toolchain. Give each
+        # runner exactly the bindings it has toolchains for, and make the union
+        # across rows cover EVERY binding the SDK declares (`swift` is included:
+        # its coverage comes from `swift test`, driven by the script itself).
+        include:
+          - os: ubuntu-latest
+            langs: rust,go,python,node,java,kotlin
+          - os: macos-latest
+            langs: rust,go,python,node,dart,swift,cpp
+          - os: windows-latest
+            langs: rust,go,python,node,cpp
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.RELEASE_TAG }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      # Provision ONLY the toolchains each row's `langs` needs — under `--strict`
+      # a binding whose toolchain is missing is FATAL, not a skip. Add/remove
+      # actions (and `langs` values) together.
+      - uses: actions/setup-go@v5
+        if: contains(matrix.langs, 'go')
+        with:
+          go-version: 'stable'
+      - uses: actions/setup-java@v4
+        if: contains(matrix.langs, 'java') || contains(matrix.langs, 'kotlin')
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-dart@v1
+        if: contains(matrix.langs, 'dart')
+      # The Kotlin conformance runner compiles the wrapper offline through
+      # kotlin-compiler-embeddable, whose runtime closure (stdlib, reflect,
+      # script-runtime, daemon-embeddable, coroutines, annotations, trove4j)
+      # plus the wrapper's own JNA/gson deps must be provisioned explicitly —
+      # a CI runner has no gradle cache. KYLINKEYSTORE_EXTRA_JARS is a
+      # pathsep-joined jar list the runner matches by file name.
+      - name: Provision JVM dependency jars (java + kotlin)
+        if: contains(matrix.langs, 'java') || contains(matrix.langs, 'kotlin')
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="${RUNNER_TEMP}/kk-jars"
+          mkdir -p "$dir"
+          base="https://repo1.maven.org/maven2"
+          while read -r url; do
+            curl -fsSL --retry 3 -o "$dir/$(basename "$url")" "$url"
+          done <<'EOF'
+          https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-compiler-embeddable/2.2.20/kotlin-compiler-embeddable-2.2.20.jar
+          https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.2.20/kotlin-stdlib-2.2.20.jar
+          https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-reflect/2.2.0/kotlin-reflect-2.2.0.jar
+          https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-script-runtime/2.2.20/kotlin-script-runtime-2.2.20.jar
+          https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-daemon-embeddable/2.2.20/kotlin-daemon-embeddable-2.2.20.jar
+          https://repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.9.0/kotlinx-coroutines-core-jvm-1.9.0.jar
+          https://repo1.maven.org/maven2/org/jetbrains/annotations/23.0.0/annotations-23.0.0.jar
+          https://repo1.maven.org/maven2/org/jetbrains/intellij/deps/trove4j/20160824/trove4j-20160824.jar
+          https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.13.0/jna-5.13.0.jar
+          https://repo1.maven.org/maven2/com/google/code/gson/gson/2.10.1/gson-2.10.1.jar
+          EOF
+          echo "KYLINKEYSTORE_EXTRA_JARS=$(ls "$dir"/*.jar | paste -sd: -)" >> "$GITHUB_ENV"
+      - name: Restore build cache
+        uses: actions/cache@v4
+        with:
+          path: build/.cache
+          key: build-cache-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: build-cache-${{ runner.os }}-
+      - name: Static checks + unit + conformance (script-owned)
+        # `shell: bash` is REQUIRED on the windows row: pwsh does not expand
+        # `"$SCRIPT"`, so the command would run as `python3  test ...`.
+        # Linux: every suite loads the core through the Secret Service, so the
+        # step runs inside a D-Bus session with gnome-keyring started (the
+        # `--unlock` with an empty password creates an unlocked session keyring).
+        if: runner.os != 'Linux'
+        shell: bash
+        run: python3 "$SCRIPT" test --lang "${{ matrix.langs }}" --version "${{ github.event.inputs.RELEASE_TAG }}" --strict
+      - name: Static checks + unit + conformance (Linux, under D-Bus + gnome-keyring)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gnome-keyring dbus-x11 >/dev/null
+          dbus-run-session -- bash -c '
+            eval "$(echo -n "" | gnome-keyring-daemon --unlock --replace --components=secrets)"
+            python3 "'"$SCRIPT"'" test --lang "'"${{ matrix.langs }}"'" --version "'"${{ github.event.inputs.RELEASE_TAG }}"'" --strict
+          '
+
+  # ------------------------------------------------------------------
+  # Test packages — only when a pre-release (vX.Y.Z-rcN) tag is dispatched.
+  # Builds release-shaped assets; publish-test-package then publishes the
+  # converged set to KylinArtifacts (internal QA channel — never the source
+  # repo, never Gitee). QA pulls these via `kyart pull`.
+  # ------------------------------------------------------------------
+  build-test-package:
+    name: Build test package (${{ matrix.platform }})
+    if: contains(github.event.inputs.RELEASE_TAG, '-rc')
+    strategy:
+      fail-fast: false
+      # The matrix carries ONLY `<platform>` — arch→toolchain mapping lives in
+      # the script (Engine §4.2). Never let the host arch decide what is built.
+      # Rows 1-4 build the native core slices (`--lang rust`); row 5 stages all
+      # 8 compiler-free `-any` wrappers (no toolchain needed — that is the point
+      # of the thin-wrapper layer).
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux-x64
+            langs: rust
+          - os: macos-latest
+            platform: darwin-x64
+            langs: rust
+          - os: macos-latest
+            platform: darwin-arm64
+            langs: rust
+          - os: windows-latest
+            platform: windows-x64
+            langs: rust
+          - os: ubuntu-latest
+            platform: any
+            langs: cpp,go,python,swift,dart,node,java,kotlin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.RELEASE_TAG }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - uses: dtolnay/rust-toolchain@stable
+        if: matrix.langs == 'rust'
+      # Cross-target std: `macos-latest` is arm64-only, so the `darwin-x64` row
+      # cross-builds and needs the x64 std — the default toolchain ships only the
+      # host target, and `cargo build --target <t>` fails without it.
+      - name: Add cross Rust target (macOS rows)
+        if: runner.os == 'macOS'
+        run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      - name: Restore build cache
+        uses: actions/cache@v4
+        with:
+          path: build/.cache
+          key: build-cache-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: build-cache-${{ runner.os }}-
+      - name: Verify version matches tag (fail fast)
+        # `shell: bash` is REQUIRED on the windows row (pwsh cannot run this).
+        shell: bash
+        run: |
+          # the single source of truth for version is the repo package manifest; CI enforces a tag == manifest version gate (ScriptContract §3.3)
+          tag="${RELEASE_TAG}"
+          case "$tag" in
+            # This job runs ONLY for dispatched `v*-rc*` tags, so the gate REQUIRES `-rc`.
+            # NB: a `case` pattern is a GLOB, not a regex — the old
+            # `v[0-9]*(-rc[0-9]*)` form was invalid and never matched a real tag.
+            v[0-9]*-rc[0-9]*) : ;;
+            *) echo "::error::tag '$tag' does not match v<num>(.<num>)*-rc<num> (PackageConfig §1)"; exit 1 ;;
+          esac
+          manifest="v$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')"
+          if [ "$tag" != "$manifest" ]; then
+            echo "::error::version mismatch: tag is $tag but Cargo.toml workspace version is $manifest"
+            exit 1
+          fi
+          echo "✓ version gate passed: $tag"
+      - name: Build + package (--strict is MANDATORY in CI)
+        # `shell: bash` is REQUIRED on the windows row (`"$SCRIPT"` is not pwsh).
+        shell: bash
+        run: |
+          # `package` only collects build/<p>/<c>/pkg -> build/dist/
+          # (the delivery staging root); it does NOT build on its own, so `build`
+          # MUST run first (ScriptContract §2.4 / Engine §2).
+          #
+          # `--allow-cross` is MANDATORY whenever the matrix row is NOT the
+          # runner's host-native target (ScriptContract §3.2): macos-latest is
+          # arm64-only, so the `darwin-x64` row IS a cross target inside the
+          # Engine §3 matrix. CI deliberately covers the whole matrix from one
+          # runner per OS, so pass it unconditionally.
+          python3 "$SCRIPT" build \
+            --platform "${{ matrix.platform }}" \
+            --lang "${{ matrix.langs }}" \
+            --version "${{ github.event.inputs.RELEASE_TAG }}" \
+            --allow-cross \
+            --strict
+          python3 "$SCRIPT" package \
+            --platform "${{ matrix.platform }}" \
+            --version "${{ github.event.inputs.RELEASE_TAG }}" \
+            --allow-cross \
+            --strict
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          # CI artifact name must include <version> (otherwise multiple versions overwrite each other when coexisting)
+          name: ${{ env.PRODUCT }}-${{ github.event.inputs.RELEASE_TAG }}-${{ matrix.platform }}
+          # `path` MUST be the whole delivery staging root, NOT a single-product glob.
+          # `package` collects every slot of this platform into `build/dist/`
+          # (Engine §2: the one delivery staging root), so upload `build/dist/*`.
+          path: build/dist/*
+          retention-days: 1
+          if-no-files-found: error
+
+  # ------------------------------------------------------------------
+  # E2E core gate — run the shared conformance suite against the PACKAGED
+  # core slice (not a freshly built one): extract the .tar.gz that will be
+  # published, point `KYLINKEYSTORE_LIB` at the extracted shared library and
+  # drive the Python conformance runner with --no-build. This is the gate
+  # that catches a slice that packages but does not LOAD.
+  # ------------------------------------------------------------------
+  e2e-core:
+    name: E2E core gate (${{ matrix.platform }})
+    if: contains(github.event.inputs.RELEASE_TAG, '-rc')
+    needs: build-test-package
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # macOS runner is arm64 -> E2E exercises the NATIVE arm64 build;
+          # the x64 build is still produced/published, it just isn't runtime-
+          # tested on an arm64 runner.
+          - os: ubuntu-latest
+            platform: linux-x64
+            lib_rel: lib/libkylinkeystore.so
+          - os: macos-latest
+            platform: darwin-arm64
+            lib_rel: lib/libkylinkeystore.dylib
+          - os: windows-latest
+            platform: windows-x64
+            lib_rel: lib/kylinkeystore.dll
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.RELEASE_TAG }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - name: Download packaged core slice
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.PRODUCT }}-${{ github.event.inputs.RELEASE_TAG }}-${{ matrix.platform }}
+          path: assets
+      - name: Run conformance against the packaged library
+        # `shell: bash` is REQUIRED on the windows row (the syntax below is bash).
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          # Exact name: build.py emits `<product>-<version>-<platform>.tar.gz` with
+          # no infix between platform and extension (the `.sha256` sidecar is a
+          # separate file, never matched by this glob).
+          asset=(assets/${PRODUCT}-${RELEASE_TAG}-${{ matrix.platform }}.tar.gz)
+          if [ "${#asset[@]}" -eq 0 ]; then
+            echo "::error::no core-slice asset matching ${PRODUCT}-${RELEASE_TAG}-${{ matrix.platform }}.tar.gz — did build-test-package run?"
+            exit 1
+          fi
+          mkdir -p extracted
+          tar -xzf "${asset[0]}" -C extracted
+          lib="extracted/${{ matrix.lib_rel }}"
+          [ -f "$lib" ] || { echo "::error::no shared library at $lib inside ${asset[0]}"; exit 1; }
+          echo "lib: $lib"
+          # Windows: conformance.py loads the library via ctypes in a native
+          # python.exe, which does not understand the MSYS `/d/a/...` form.
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            lib="$(cygpath -w "$PWD/$lib")"
+          fi
+          # Linux: the conformance cases hit the real Secret Service.
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq gnome-keyring dbus-x11 >/dev/null
+            dbus-run-session -- bash -c '
+              eval "$(echo -n "" | gnome-keyring-daemon --unlock --replace --components=secrets)"
+              KYLINKEYSTORE_LIB="'"$lib"'" python3 test/runners/conformance.py --no-build --lang python
+            '
+          else
+            KYLINKEYSTORE_LIB="$lib" python3 test/runners/conformance.py --no-build --lang python
+          fi
+
+  # ------------------------------------------------------------------
+  # Publish — ONE convergence point: every build row uploads build/dist/* and
+  # this job merges them back into build/dist/, so the U-4 completeness gate
+  # inside `publish` sees exactly the 12 declared slots before any store call.
+  # ------------------------------------------------------------------
+  publish-test-package:
+    name: Publish internal test packages (KylinArtifacts)
+    if: contains(github.event.inputs.RELEASE_TAG, '-rc')
+    # Deliberately NOT gated on the `test` job (template shape): test packages
+    # exist FOR QA — QA smoke-tests the package itself, so a red test matrix
+    # must not block the packages from reaching the internal QA channel. The
+    # quality gate that protects consumers is release.yml's U-4 + e2e flow.
+    needs: [build-test-package, e2e-core]
+    runs-on: ubuntu-latest
+    env:
+      # Internal QA test packages go to KylinArtifacts (the org's central
+      # internal artifacts repo) — NEVER a GitHub prerelease on the source
+      # repo, NEVER Gitee, never a product Release repo. QA pulls them via
+      # `kyart pull`. Pre-release destination is KylinArtifacts ONLY (Engine §5).
+      GH_TOKEN: ${{ secrets.GH_CI_PUBLIC_TOKEN }}
+      GITHUB_TOKEN: ${{ secrets.GH_CI_PUBLIC_TOKEN }}
+      # `publish` is owned by the in-repo script, so BOTH checkouts below are
+      # mandatory: the source checkout provides scripts/build.py itself, the
+      # KylinArtifacts checkout provides scripts/kyart.py (`kyart` is NOT a
+      # package-manager install — Engine term mapping table).
+      # NOTE: `KYLINARTIFACTS_DIR` is exported from the checkout step below via
+      # `$GITHUB_ENV`: `runner.temp` is NOT an allowed context in a JOB-level
+      # `env:` (only step-level `env:` may read the `runner` context), so a
+      # job-level `${{ runner.temp }}` would be empty and clone into `/`.
+    steps:
+      # MANDATORY: without the source checkout `scripts/build.py` does not exist
+      # and `python3 "$SCRIPT" publish` dies with "can't open file".
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.RELEASE_TAG }}
+      - name: Checkout KylinArtifacts tooling (kyart CLI)
+        # Cloned OUTSIDE the source worktree ($RUNNER_TEMP) so it never pollutes
+        # build/dist/ (whose contents `publish` iterates) nor the git status.
+        # Authenticated: KylinLabAI/KylinArtifacts is private (anonymous HTTPS
+        # returns 404), so the PAT must ride the clone URL — `git` does not read
+        # $GH_TOKEN on its own. Works for public repos too, so no visibility fork.
+        run: |
+          echo "KYLINARTIFACTS_DIR=${RUNNER_TEMP}/KylinArtifacts" >> "$GITHUB_ENV"
+          git clone --depth 1 --branch "${KYLINARTIFACTS_VERSION}" \
+            "https://x-access-token:${GH_TOKEN}@github.com/${KYLINARTIFACTS_REPO}.git" "${RUNNER_TEMP}/KylinArtifacts"
+        env:
+          KYLINARTIFACTS_VERSION: ${{ vars.KYLINARTIFACTS_VERSION || 'master' }}
+          KYLINARTIFACTS_REPO: ${{ vars.KYLINARTIFACTS_REPO || 'KylinLabAI/KylinArtifacts' }}
+      - name: Download all build artifacts (merge into build/dist/)
+        uses: actions/download-artifact@v4
+        with:
+          # Every build job uploaded `build/dist/*` under `<product>-<version>-<platform>`;
+          # merge them all into the single delivery staging root `build/dist/` (Engine §2).
+          pattern: ${{ env.PRODUCT }}-${{ github.event.inputs.RELEASE_TAG }}-*
+          merge-multiple: true
+          path: build/dist/
+      # Thin caller (Rule 0): the shared in-repo script owns the KylinArtifacts
+      # publish (internal QA channel) and attaches release-type itself — the
+      # caller NEVER passes it (Engine §4.4 / PackageConfig §8). The `-rcN`
+      # version suffix IS the non-official selector. The U-4 gate inside
+      # `publish` fails the job loudly if the converged build/dist/ does not
+      # hold exactly the 12 declared slots. Idempotent: re-dispatching the same
+      # pre-release tag re-publishes (the publisher replaces the slot).
+      - name: Publish to KylinArtifacts (internal QA channel)
+        run: |
+          python3 "$SCRIPT" publish \
+            --version "${{ github.event.inputs.RELEASE_TAG }}" \
+            --strict
+      - name: Notify (optional)
+        run: echo "Internal test packages published to KylinArtifacts for ${{ github.event.inputs.RELEASE_TAG }}"

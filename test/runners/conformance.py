@@ -241,6 +241,24 @@ def cpp_runner(env: dict[str, str]) -> RpcRunner:
     return RpcRunner("cpp", _build_cpp_runner(env), REPO_ROOT, env)
 
 
+def _override_jar(env: dict[str, str], patterns: list[str]) -> Path | None:
+    """ONLY the `KYLINKEYSTORE_EXTRA_JARS` override — no cache scan.
+
+    The override is an explicit pin: CI provisioners hand flat temp-dir paths
+    (`$RUNNER_TEMP/kk-jars/annotations-23.0.0.jar`) that carry no group
+    directory, so no `require` substring can be applied to them. Entries needing
+    version capping call this FIRST (override wins) and use the capped cache
+    scan for the miss — never the whole-cache scan (see _kotlin_deps).
+    """
+    override = env.get("KYLINKEYSTORE_EXTRA_JARS", "")
+    for part in override.split(os.pathsep):
+        if part and any(fnmatch(Path(part).name, p) for p in patterns):
+            candidate = Path(part)
+            if candidate.is_file():
+                return candidate
+    return None
+
+
 def _find_jar(
     env: dict[str, str],
     patterns: list[str],
@@ -304,46 +322,82 @@ def _java_deps(env: dict[str, str]) -> list[Path]:
 
 
 def _kotlin_deps(env: dict[str, str]) -> dict[str, Path]:
-    """Compiler + runtime jars for the offline kotlin-compiler-embeddable."""
-    compiler = _find_jar(env, ["kotlin-compiler-embeddable-*.jar"])
-    wanted: dict[str, Path | None] = {
-        "compiler": compiler,
-        "stdlib": None,
-        "annotations": _find_jar(env, ["annotations-*.jar"],
-                                 require="org.jetbrains"),
-        "trove4j": _find_jar(env, ["trove4j-*.jar"],
-                             require="org.jetbrains.intellij.deps"),
-        "jna": _find_jar(env, ["jna-5*.jar"]),
-        "gson": _find_jar(env, ["gson-2*.jar"]),
-    }
+    """Compiler + runtime jars for the offline kotlin-compiler-embeddable.
+
+    The embeddable compiler declares a RUNTIME dependency closure in its POM
+    (verified against kotlin-compiler-embeddable 1.9.22: kotlin-stdlib,
+    kotlin-script-runtime, kotlin-reflect, kotlin-daemon-embeddable, trove4j;
+    the 2.x line additionally links kotlinx-coroutines-core-jvm). Shipping only
+    the compiler jar yields a classpath that LOOKS complete and dies at compiler
+    init with a different NoClassDefFoundError for each missing entry
+    (KMappedMarker -> stdlib variant, ReflectJvmMapping -> kotlin-reflect,
+    CoroutineScope -> coroutines), so the closure is declared here as a table
+    instead of being discovered one stack trace at a time.
+
+    Every entry is matched by its exact artifact-name shape (see the `re`
+    column): sibling variants in a gradle/maven cache (-common / -js / -jdk7 /
+    -jdk8 / -metadata / -sources) carry none of the runtime classes and must
+    never be classified as the artifact. `capped` entries must agree with the
+    compiler's language version (matched major, capped at its minor) because
+    the compiler cannot read newer metadata; the rest are independent.
+
+    Resolution order per entry: (1) the KYLINKEYSTORE_EXTRA_JARS override (an
+    explicit pin — CI provisioners hand flat paths, so no group filter applies
+    to it); (2) for `capped` entries ONLY, the version-capped cache scan below —
+    never the whole-cache scan, which would pick the NEWEST stdlib regardless of
+    the compiler's version (a 2.2.20 stdlib against a 1.9.22 compiler makes every
+    stdlib symbol unresolvable); (3) for non-capped entries, the whole-cache scan.
+    """
+    compiler = _override_jar(env, ["kotlin-compiler-embeddable-*.jar"])
+    # Same exact-name-shape rule as the table entries: a -sources/-javadoc
+    # override is not the compiler.
+    if compiler is not None and not _plain_jar("kotlin-compiler-embeddable").match(compiler.name):
+        compiler = None
+    if compiler is None:
+        compiler = _find_jar(env, ["kotlin-compiler-embeddable-*.jar"])
+    wanted: dict[str, Path | None] = {"compiler": compiler}
+    for key, glob, artifact_re, capped, require in KOTLIN_TOOL_JARS:
+        # An override that does not match the exact artifact shape is not the
+        # artifact: drop it and let the cache scan (or the loud error) decide.
+        found = _override_jar(env, [glob])
+        if found is not None and not artifact_re.match(found.name):
+            found = None
+        wanted[key] = found
     if compiler is not None:
-        # The compiler can only read stdlib metadata up to its own language
-        # version: an all-newer stdlib (e.g. 2.x for a 1.9.x compiler) makes
-        # every stdlib symbol unresolvable. Match major, cap at its minor.
         found = re.search(r"(\d+)\.(\d+)", compiler.name)
         if found:
             ckey = (int(found.group(1)), int(found.group(2)))
-            candidates: list[Path] = []
-            for root in (Path.home() / ".gradle" / "caches",
-                         Path.home() / ".m2" / "repository"):
-                if not root.is_dir():
+            for key, glob, artifact_re, capped, require in KOTLIN_TOOL_JARS:
+                if wanted[key] is not None:
                     continue
-                candidates.extend(
-                    c for c in root.rglob("kotlin-stdlib-*.jar")
-                    if c.is_file()
-                    and "jars-9" not in str(c) and "transforms" not in str(c)
-                    and "kotlin-stdlib" in c.parts
-                    and (m2 := re.search(r"(\d+)\.(\d+)", c.name))
-                    and (int(m2.group(1)), int(m2.group(2))) <= ckey
-                )
-            if candidates:
-                wanted["stdlib"] = max(
-                    candidates,
-                    key=lambda c: tuple(
-                        int(p) for p in
-                        re.search(r"(\d+(?:\.\d+)*)", c.name).group(1).split(".")  # type: ignore[union-attr]
-                    ),
-                )
+                if not capped:
+                    found = _find_jar(env, [glob], require=require)
+                    if found is not None and artifact_re.match(found.name):
+                        wanted[key] = found
+                    continue
+                artifact = glob.rsplit("-", 1)[0]
+                candidates: list[Path] = []
+                for root in (Path.home() / ".gradle" / "caches",
+                             Path.home() / ".m2" / "repository"):
+                    if not root.is_dir():
+                        continue
+                    candidates.extend(
+                        c for c in root.rglob(glob)
+                        if c.is_file()
+                        and artifact_re.match(c.name)
+                        and "jars-9" not in str(c) and "transforms" not in str(c)
+                        and artifact in c.parts
+                        and (m2 := re.search(r"(\d+)\.(\d+)", c.name))
+                        and (int(m2.group(1)), int(m2.group(2))) <= ckey
+                    )
+                if candidates:
+                    wanted[key] = max(
+                        candidates,
+                        key=lambda c: tuple(
+                            int(p) for p in
+                            re.search(r"(\d+(?:\.\d+)*)", c.name).group(1).split(".")  # type: ignore[union-attr]
+                        ),
+                    )
     missing = [name for name, jar in wanted.items() if jar is None]
     if missing:
         raise RuntimeError(
@@ -403,11 +457,18 @@ def _build_kotlin_runner(env: dict[str, str]) -> list[str]:
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = out_dir / "build.stamp"
     newest_src = max(s.stat().st_mtime for s in sources)
-    cp_jars = [deps["stdlib"], deps["annotations"], deps["jna"], deps["gson"]]
+    # The wrapper's own compile/run classpath: the stdlib it links against plus
+    # the two jars the wrapper imports (JNA, gson). The compiler's runtime
+    # closure stays in `tool_cp` — a wrapper does not need the compiler's
+    # internals on its classpath.
+    cp_jars = [deps["stdlib"], deps["annotations"],
+               *_java_deps(env)]
     cp = os.pathsep.join(str(j) for j in cp_jars)
     if not (stamp.is_file() and stamp.stat().st_mtime >= newest_src):
         tool_cp = os.pathsep.join(
-            str(deps[k]) for k in ("compiler", "stdlib", "annotations", "trove4j")
+            str(deps[k]) for k in
+            ("compiler", "stdlib", "reflect", "script-runtime",
+             "daemon-embeddable", "coroutines", "annotations", "trove4j")
         )
         proc = subprocess.run(
             ["java", "-cp", tool_cp,
@@ -507,6 +568,42 @@ RUNNERS = {
     "node": node_runner,
 }
 
+# A jar whose artifact name is exactly `kotlin-<name>-<semver>.jar` (no variant
+# suffix). The "plain" shape rule exists because a gradle/maven cache also holds
+# -common / -js / -jdk7 / -jdk8 / -metadata / -sources / -javadoc siblings that
+# carry none of the runtime classes (see _kotlin_deps).
+def _plain_jar(artifact: str) -> re.Pattern[str]:
+    return re.compile(r"^" + re.escape(artifact) + r"-\d+(?:\.\d+)*(?:-RC\d+)?\.jar$")
+
+
+# The tool classpath of the offline kotlin-compiler-embeddable, i.e. the
+# RUNTIME dependency closure its POM declares. `(key, glob, name-shape,
+# version-capped-to-the-compiler, group-substring)`. See _kotlin_deps for why
+# each entry is there and why the name shape is pinned. The last column is the
+# `_find_jar` `require` path substring, which must match BOTH cache layouts —
+# gradle (`org.jetbrains/...`, dot-separated) and m2 (`org/jetbrains/...`,
+# slash-separated) — so only a substring present in both works.
+# `annotations-*.jar` alone also matches `com.android.tools:annotations` (a
+# DIFFERENT artifact whose 31.x version beats org.jetbrains' 23.x on version_key
+# and carries none of the `org.jetbrains.annotations` classes), so the group
+# must be anchored; `jetbrains` anchors it without pinning one separator.
+KOTLIN_TOOL_JARS = (
+    ("stdlib", "kotlin-stdlib-*.jar", _plain_jar("kotlin-stdlib"), True, None),
+    ("reflect", "kotlin-reflect-*.jar", _plain_jar("kotlin-reflect"), True, None),
+    ("script-runtime", "kotlin-script-runtime-*.jar",
+     _plain_jar("kotlin-script-runtime"), True, None),
+    ("daemon-embeddable", "kotlin-daemon-embeddable-*.jar",
+     _plain_jar("kotlin-daemon-embeddable"), True, None),
+    # The 2.x compiler links coroutines; the artifact is a JVM multiplatform
+    # target, so its name carries the `-jvm` suffix and it is NOT version-capped.
+    ("coroutines", "kotlinx-coroutines-core-jvm-*.jar",
+     _plain_jar("kotlinx-coroutines-core-jvm"), False, "kotlinx"),
+    ("annotations", "annotations-*.jar", _plain_jar("annotations"),
+     False, "jetbrains"),
+    ("trove4j", "trove4j-*.jar", _plain_jar("trove4j"),
+     False, "trove4j"),
+)
+
 
 def build_core(env: dict[str, str]) -> None:
     proc = subprocess.run(
@@ -534,11 +631,17 @@ def core_library() -> Path:
         "darwin": "libkylinkeystore.dylib",
     }.get(sys.platform, "libkylinkeystore.so")
     for profile in ("release", "debug"):
+        # scripts/build.py layout: build/<platform>/<config>/obj/cargo/<triple>/<profile>/
+        for path in sorted(REPO_ROOT.glob(f"build/*/*/obj/cargo/*/{profile}/{name}")):
+            if path.is_file():
+                return path
+    for profile in ("release", "debug"):
+        # Legacy fallback: a hand-run `cargo build` in the repo root.
         for sub in ("", "deps"):
             path = REPO_ROOT / "target" / profile / sub / name
             if path.is_file():
                 return path
-    raise SystemExit("core library not found; run cargo build -p kylinkeystore")
+    raise SystemExit("core library not found; run `python3 scripts/build.py build`")
 
 
 def expand_expect(expect: dict, variables: dict[str, str]) -> dict:
