@@ -55,6 +55,23 @@ steps:
       # keeps this row from re-emitting platform-independent wrappers.
       - python %SCRIPT% build --platform windows-x64 --lang rust --version "%TAG%" --allow-cross --strict
       - python %SCRIPT% package --platform windows-x64 --version "%TAG%" --allow-cross --strict
+      # ── Cross-target cargo cache seeding (WSL offline prerequisite) ──────────
+      # The linux-x64 build runs INSIDE WSL with CARGO_NET_OFFLINE=true (this LAN
+      # cannot reach a crate registry from WSL — see the note below the WSL block).
+      # Offline `cargo build --locked` must still RESOLVE the entire Cargo.lock, so
+      # the registry cache it is seeded from MUST contain every crate the lock
+      # pins — including the platform-specific ones the windows-x64 build above
+      # never downloaded (resolver v2 excludes them for the windows host):
+      #   * apple-native-keyring-store (cfg(target_os="macos")) + its security-framework tree
+      #   * zbus-secret-service-keyring-store (cfg(target_os="linux")) + its zbus tree
+      # Without them the WSL copy was incomplete and offline resolution died with
+      # "no matching package named `apple-native-keyring-store` found". Fetch all
+      # three target graphs NOW, while the Windows agent still has ustc reach; the
+      # `cp -rn` below then carries them into the WSL cache. `--locked` keeps the
+      # lock authoritative; the --target triples force those platform dep trees to
+      # be downloaded on this windows host (they are built-in triples, so no
+      # rustup target install is required for a plain fetch).
+      - cargo fetch --locked --target x86_64-apple-darwin --target x86_64-unknown-linux-gnu
       # Linux (x64) is built HERE, inside WSL2 — a real Linux environment, so it
       # is a NATIVE build (no cross linker). Two agent-side facts make it work:
       #   1) the distro carries the toolchain (cargo/rustup + gcc + python3);
