@@ -72,7 +72,10 @@ import (
 // Unix exactly as they do on Windows.
 type unixABI struct{}
 
-func loadABI() (abi, error) {
+// loadCgoABI is the cgo/dlopen loader. abi_dispatch_unix.go calls it first and
+// falls back to loadPureGoABI, because a CGO_ENABLED=0 build cannot compile
+// this file at all and a cgo build may be missing the shared library.
+func loadCgoABI() (abi, error) {
 	path := libraryPath()
 	cpath := C.CString(path)
 	defer C.free(unsafe.Pointer(cpath))
