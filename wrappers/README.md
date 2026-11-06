@@ -63,9 +63,12 @@ With `CGO_ENABLED=0` — or with cgo enabled but no `libkylinkeystore.dylib` /
 `libkylinkeystore.so` — the package falls back to a pure-Go backend that talks
 to the same OS keystore the core uses: `/usr/bin/security` on macOS and the
 Secret Service (D-Bus) on Linux, which needs a provider such as gnome-keyring,
-KWallet or KeePassXC — without one every call reports `backend_unavailable`
-(no plaintext fallback). The only new dependency,
-`github.com/godbus/dbus/v5`, is pure Go. Both backends address the core's
+KWallet or KeePassXC. On Linux, when no provider is reachable but `pass` is
+installed and its store is initialised (`~/.password-store/.gpg-id`, or
+`PASSWORD_STORE_DIR`), the backend falls back to `pass` — the store then needs a
+GPG key that can decrypt without an interactive prompt. With neither backend
+every call reports `backend_unavailable` (no plaintext fallback). The only new
+dependency, `github.com/godbus/dbus/v5`, is pure Go. Both backends address the core's
 service `kylinkeystore` with the secret's name as the account, so the cgo and
 pure-Go paths share entries. Two macOS facts follow from using the CLI: a
 secret is written with the value on the `security` command line (readable via
