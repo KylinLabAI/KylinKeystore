@@ -2,8 +2,9 @@
 //!
 //! This crate is the **only** layer that talks to the OS keystore (macOS
 //! Keychain / Linux Secret Service / Windows Credential Manager, via the
-//! `keyring` adapter). Rust consumers depend on it directly; every other
-//! language reaches it through the C ABI in [`ffi`], whose contract is
+//! `keyring` adapter; on Linux, the `pass` CLI when no Secret Service is
+//! reachable). Rust consumers depend on it directly; every other language
+//! reaches it through the C ABI in [`ffi`], whose contract is
 //! `core/include/kylinkeystore.h`.
 //!
 //! Security invariants (see the tests beside each type):
@@ -13,7 +14,10 @@
 //!   only from the OS keystore.
 //! - A secret value is never printed, logged, or serialized by this crate.
 
+mod backend;
 mod error;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod pass;
 mod secret;
 
 pub mod ffi;
@@ -29,19 +33,28 @@ pub const BACKEND_NAME: &str = "os-keystore";
 /// without one service per name.
 pub const SERVICE: &str = "kylinkeystore";
 
+use backend::Backend;
 use error::map_keyring_err;
 
-/// Store (or overwrite) `value` under `name`.
-pub fn set(name: &str, value: &str) -> Result<(), SecretError> {
-    let started = std::time::Instant::now();
-    tracing::debug!(target: "kylinkeystore", op = "set", secret_name = name, "enter");
-    let result = keyring::Entry::new(SERVICE, name)
+fn keyring_set(name: &str, value: &str) -> Result<(), SecretError> {
+    keyring::Entry::new(SERVICE, name)
         .map_err(|e| map_keyring_err(name, e))
         .and_then(|entry| {
             entry
                 .set_password(value)
                 .map_err(|e| map_keyring_err(name, e))
-        });
+        })
+}
+
+/// Store (or overwrite) `value` under `name`.
+pub fn set(name: &str, value: &str) -> Result<(), SecretError> {
+    let started = std::time::Instant::now();
+    tracing::debug!(target: "kylinkeystore", op = "set", secret_name = name, "enter");
+    let result = match backend::current() {
+        Backend::Keyring => keyring_set(name, value),
+        #[cfg(any(target_os = "linux", all(test, unix)))]
+        Backend::Pass => pass::set(name, value),
+    };
     tracing::debug!(
         target: "kylinkeystore", op = "set", secret_name = name,
         ok = result.is_ok(), duration_ms = started.elapsed().as_millis() as u64,
@@ -50,17 +63,25 @@ pub fn set(name: &str, value: &str) -> Result<(), SecretError> {
     result
 }
 
-/// Read the secret stored under `name`. `Ok(None)` means "no such entry".
-pub fn get(name: &str) -> Result<Option<RedactedSecret>, SecretError> {
-    let started = std::time::Instant::now();
-    tracing::debug!(target: "kylinkeystore", op = "get", secret_name = name, "enter");
-    let result = keyring::Entry::new(SERVICE, name)
+fn keyring_get(name: &str) -> Result<Option<RedactedSecret>, SecretError> {
+    keyring::Entry::new(SERVICE, name)
         .map_err(|e| map_keyring_err(name, e))
         .and_then(|entry| match entry.get_password() {
             Ok(value) => Ok(Some(RedactedSecret::new(value))),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(e) => Err(map_keyring_err(name, e)),
-        });
+        })
+}
+
+/// Read the secret stored under `name`. `Ok(None)` means "no such entry".
+pub fn get(name: &str) -> Result<Option<RedactedSecret>, SecretError> {
+    let started = std::time::Instant::now();
+    tracing::debug!(target: "kylinkeystore", op = "get", secret_name = name, "enter");
+    let result = match backend::current() {
+        Backend::Keyring => keyring_get(name),
+        #[cfg(any(target_os = "linux", all(test, unix)))]
+        Backend::Pass => pass::get(name).map(|value| value.map(RedactedSecret::new)),
+    };
     tracing::debug!(
         target: "kylinkeystore", op = "get", secret_name = name,
         ok = result.is_ok(), found = matches!(result, Ok(Some(_))),
@@ -70,17 +91,25 @@ pub fn get(name: &str) -> Result<Option<RedactedSecret>, SecretError> {
     result
 }
 
-/// Delete the secret stored under `name`. A missing entry is not an error.
-pub fn delete(name: &str) -> Result<(), SecretError> {
-    let started = std::time::Instant::now();
-    tracing::debug!(target: "kylinkeystore", op = "delete", secret_name = name, "enter");
-    let result = keyring::Entry::new(SERVICE, name)
+fn keyring_delete(name: &str) -> Result<(), SecretError> {
+    keyring::Entry::new(SERVICE, name)
         .map_err(|e| map_keyring_err(name, e))
         .and_then(|entry| match entry.delete_credential() {
             Ok(()) => Ok(()),
             Err(keyring::Error::NoEntry) => Ok(()),
             Err(e) => Err(map_keyring_err(name, e)),
-        });
+        })
+}
+
+/// Delete the secret stored under `name`. A missing entry is not an error.
+pub fn delete(name: &str) -> Result<(), SecretError> {
+    let started = std::time::Instant::now();
+    tracing::debug!(target: "kylinkeystore", op = "delete", secret_name = name, "enter");
+    let result = match backend::current() {
+        Backend::Keyring => keyring_delete(name),
+        #[cfg(any(target_os = "linux", all(test, unix)))]
+        Backend::Pass => pass::delete(name),
+    };
     tracing::debug!(
         target: "kylinkeystore", op = "delete", secret_name = name,
         ok = result.is_ok(), duration_ms = started.elapsed().as_millis() as u64,
@@ -89,11 +118,8 @@ pub fn delete(name: &str) -> Result<(), SecretError> {
     result
 }
 
-/// Whether `name` exists in the keystore.
-pub fn exists(name: &str) -> Result<bool, SecretError> {
-    let started = std::time::Instant::now();
-    tracing::debug!(target: "kylinkeystore", op = "exists", secret_name = name, "enter");
-    let result = keyring::Entry::new(SERVICE, name)
+fn keyring_exists(name: &str) -> Result<bool, SecretError> {
+    keyring::Entry::new(SERVICE, name)
         .map_err(|e| map_keyring_err(name, e))
         // Existence is checked on the raw bytes: a value that is not valid
         // UTF-8 still *exists*, and `get_password` would report it as an error.
@@ -102,7 +128,18 @@ pub fn exists(name: &str) -> Result<bool, SecretError> {
             Err(keyring::Error::NoEntry) => Ok(false),
             Err(keyring::Error::BadEncoding(_)) => Ok(true),
             Err(e) => Err(map_keyring_err(name, e)),
-        });
+        })
+}
+
+/// Whether `name` exists in the keystore.
+pub fn exists(name: &str) -> Result<bool, SecretError> {
+    let started = std::time::Instant::now();
+    tracing::debug!(target: "kylinkeystore", op = "exists", secret_name = name, "enter");
+    let result = match backend::current() {
+        Backend::Keyring => keyring_exists(name),
+        #[cfg(any(target_os = "linux", all(test, unix)))]
+        Backend::Pass => pass::exists(name),
+    };
     tracing::debug!(
         target: "kylinkeystore", op = "exists", secret_name = name,
         ok = result.is_ok(), duration_ms = started.elapsed().as_millis() as u64,

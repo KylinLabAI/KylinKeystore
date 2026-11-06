@@ -100,7 +100,10 @@ files gitignored and never commit them.
 
 - **`core/` MUST stay standalone** — never depend on a wrapper.
 - **`wrappers/` are thin bindings only** — load the library, call the C ABI,
-  copy the output buffer into a native type. No rules, no storage logic.
+  copy the output buffer into a native type. No rules, no storage logic —
+  except the Go wrapper's `CGO_ENABLED=0` fallback, which cannot load the
+  library and therefore carries its own backend (`/usr/bin/security` on macOS,
+  Secret Service / `pass` on Linux).
 - **`core/include/kylinkeystore.h` is the single cross-language contract** —
   changing a signature is a breaking change for every wrapper.
 - **`build/` is the single build & distribution root** (`build/dist/` holds the
