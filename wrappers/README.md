@@ -15,7 +15,7 @@ Every wrapper shares the same stable error codes:
 | Wrapper | Status | Notes |
 |---------|--------|-------|
 | `rust` | ✅ | Safe facade over the `kylinkeystore` core crate. |
-| `go` | ✅ | No cgo on Windows (`syscall.NewLazyDLL`); `dlopen`/`dlsym` via cgo on Unix. |
+| `go` | ✅ | No cgo on Windows (`syscall.NewLazyDLL`); `dlopen`/`dlsym` via cgo on Unix, with pure-Go macOS/Linux keystore backends when the cgo loader is unavailable (`CGO_ENABLED=0`). |
 | `python` | ✅ | `ctypes`, stdlib only; `unittest` suite (12 tests). |
 | `node` | ✅ | Raw N-API C addon, **zero npm deps**; `node:test` suite (11 tests). |
 | `java` | ✅ | JNA (+ gson in the runner); plain-`main` test harness. |
@@ -58,6 +58,21 @@ if err == nil {
 
 `*Secret` renders as `****` through `String` / `GoString` and implements no
 serialization interface.
+
+With `CGO_ENABLED=0` — or with cgo enabled but no `libkylinkeystore.dylib` /
+`libkylinkeystore.so` — the package falls back to a pure-Go backend that talks
+to the same OS keystore the core uses: `/usr/bin/security` on macOS and the
+Secret Service (D-Bus) on Linux, which needs a provider such as gnome-keyring,
+KWallet or KeePassXC — without one every call reports `backend_unavailable`
+(no plaintext fallback). The only new dependency,
+`github.com/godbus/dbus/v5`, is pure Go. Both backends address the core's
+service `kylinkeystore` with the secret's name as the account, so the cgo and
+pure-Go paths share entries. Two macOS facts follow from using the CLI: a
+secret is written with the value on the `security` command line (readable via
+`ps` for the lifetime of that short-lived process), and a keychain item is only
+readable by the app that created it, so a deployment that flips from the cgo
+path to the pure-Go path has to authorise the existing entries once (items the
+pure-Go path created are readable by both).
 
 ## Python
 
@@ -186,7 +201,10 @@ The C-ABI wrappers share one library-resolution contract, first match wins:
 4. The bare library name, left to the OS loader search path.
 
 The Go Unix binding resolves symbols with `dlopen`/`dlsym`, so the library is
-**not** a link-time dependency there either.
+**not** a link-time dependency there either. A `CGO_ENABLED=0` build cannot
+compile that loader at all, and a cgo build may simply lack the shared library;
+in both cases the package resolves a pure-Go backend instead (see the Go
+section above), so every Unix build keeps working without configuration.
 
 The Rust facade is different by design: it links the `kylinkeystore` core crate
 directly, so there is no shared library and no resolution step.

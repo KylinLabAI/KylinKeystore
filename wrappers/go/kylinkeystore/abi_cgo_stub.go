@@ -1,0 +1,11 @@
+//go:build (linux || darwin || freebsd || openbsd || netbsd || dragonfly || solaris || android) && !cgo
+
+package kylinkeystore
+
+import "errors"
+
+// loadCgoABI stands in for abi_unix.go's loader, which imports C and is thus
+// excluded from a CGO_ENABLED=0 build.
+func loadCgoABI() (abi, error) {
+	return nil, errors.New("built without cgo")
+}
