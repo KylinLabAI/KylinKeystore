@@ -5,6 +5,7 @@ package kylinkeystore
 import (
 	"errors"
 	"fmt"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/godbus/dbus/v5"
@@ -47,7 +48,35 @@ type linuxPureABI struct{}
 
 func loadPureGoABI() (abi, error) { return &linuxPureABI{}, nil }
 
+var (
+	linuxBackendOnce sync.Once
+	linuxBackend     int
+)
+
+// selectedLinuxBackend probes once per process: the Secret Service first, then
+// `pass`. The choice is sticky so one secret is always read from the backend
+// that wrote it.
+func selectedLinuxBackend() int {
+	linuxBackendOnce.Do(func() {
+		linuxBackend = selectLinuxBackend(secretServiceProbeOK, availablePass)
+	})
+	return linuxBackend
+}
+
+// secretServiceProbeOK opens and closes a session without touching any item.
+func secretServiceProbeOK() bool {
+	ss, err := openSecretService()
+	if err != nil {
+		return false
+	}
+	ss.close()
+	return true
+}
+
 func (a *linuxPureABI) set(name, value string) int {
+	if selectedLinuxBackend() == linuxBackendPass {
+		return newPassStore().set(name, value)
+	}
 	ss, err := openSecretService()
 	if err != nil {
 		return cErrBackendUnavailable
@@ -80,6 +109,9 @@ func (a *linuxPureABI) set(name, value string) int {
 }
 
 func (a *linuxPureABI) get(name string, buf []byte) (int, int) {
+	if selectedLinuxBackend() == linuxBackendPass {
+		return newPassStore().get(name, buf)
+	}
 	ss, err := openSecretService()
 	if err != nil {
 		return cErrBackendUnavailable, 0
@@ -105,6 +137,9 @@ func (a *linuxPureABI) get(name string, buf []byte) (int, int) {
 }
 
 func (a *linuxPureABI) delete(name string) int {
+	if selectedLinuxBackend() == linuxBackendPass {
+		return newPassStore().delete(name)
+	}
 	ss, err := openSecretService()
 	if err != nil {
 		return cErrBackendUnavailable
@@ -128,6 +163,9 @@ func (a *linuxPureABI) delete(name string) int {
 }
 
 func (a *linuxPureABI) exists(name string) int {
+	if selectedLinuxBackend() == linuxBackendPass {
+		return newPassStore().exists(name)
+	}
 	ss, err := openSecretService()
 	if err != nil {
 		return -cErrBackendUnavailable

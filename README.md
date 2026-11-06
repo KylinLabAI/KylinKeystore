@@ -23,7 +23,7 @@ command-line arguments, and never prints or logs a secret value.
 | You're working on | You need |
 |-------------------|----------|
 | **Rust core** (`core/`) | Rust toolchain (stable; `cargo`/`rustc` 1.98 verified) |
-| **Running against real secrets** | macOS Keychain, Linux Secret Service (`libsecret`), or Windows Credential Manager |
+| **Running against real secrets** | macOS Keychain, Linux Secret Service (`libsecret`) or `pass`, or Windows Credential Manager |
 | **A language wrapper** (`wrappers/`) | The prebuilt core library plus that language's toolchain |
 | **Everything** | Rust — wrappers link the core artifact |
 
