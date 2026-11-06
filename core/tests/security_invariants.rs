@@ -7,7 +7,14 @@ use kylinkeystore::RedactedSecret;
 
 /// Source files that make up the core. Anything that reads a secret from the
 /// process environment would live here.
-const SOURCE_FILES: [&str; 4] = ["lib.rs", "secret.rs", "error.rs", "ffi.rs"];
+const SOURCE_FILES: [&str; 6] = [
+    "lib.rs",
+    "secret.rs",
+    "error.rs",
+    "ffi.rs",
+    "backend.rs",
+    "pass.rs",
+];
 
 fn src_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")
@@ -22,10 +29,27 @@ fn sdk_never_reads_env() {
         let path = src_dir().join(file);
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
-        for forbidden in ["env::var", "env::var_os", "env::args", "env::args_os"] {
+        for forbidden in ["env::var(", "env::args", "env::args_os"] {
             assert!(
                 !text.contains(forbidden),
                 "{} must not read from the process environment (found `{forbidden}`)",
+                path.display()
+            );
+        }
+        // `pass` needs to locate its store. Only *path* variables are allowed,
+        // and only in pass.rs — a secret is still never read from the
+        // environment.
+        if file == "pass.rs" {
+            for line in text.lines().filter(|line| line.contains("env::var_os")) {
+                assert!(
+                    line.contains("PASSWORD_STORE_DIR") || line.contains("HOME"),
+                    "pass.rs may only read path variables: {line}"
+                );
+            }
+        } else {
+            assert!(
+                !text.contains("env::var_os"),
+                "{} must not read from the process environment",
                 path.display()
             );
         }
