@@ -13,22 +13,29 @@ targets:
       - path: Sources
       # The Swift wrapper is shared with the desktop package; on iOS it uses
       # the direct-symbol path (`#if os(iOS)` in KylinKeystore.swift).
-      - path: ../../wrappers/swift/Sources/KylinKeystore
+      # Paths in this spec resolve against the SPEC directory
+      # (`examples/samples/sampleIOSSwiftTest/`), so the wrapper needs three
+      # `..` hops to reach the repo root (`examples/wrappers/...` does not exist).
+      - path: ../../../wrappers/swift/Sources/KylinKeystore
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ai.kylinlab.sampleiosswifttest
         SWIFT_OBJC_BRIDGING_HEADER: Sources/BridgingHeader.h
         HEADER_SEARCH_PATHS:
           - "$(SRCROOT)/vendor/include"
-        LIBRARY_SEARCH_PATHS:
-          - "$(SRCROOT)/vendor/lib"
         OTHER_LDFLAGS:
-          - "-lkylinkeystore"
           - "-framework"
           - "Security"
           - "-framework"
           - "CoreFoundation"
         CODE_SIGN_STYLE: Automatic
+    # Link the xcframework, not the loose device archive: a simulator build
+    # needs the x86_64/arm64 simulator slice, and a `-lkylinkeystore` + LIBRARY_SEARCH
+    # pair picks the device-only `libkylinkeystore.a` and fails with
+    # "found architecture 'arm64', required architecture 'x86_64'".
+    dependencies:
+      - framework: vendor/lib/KylinKeystore.xcframework
+        embed: false
     info:
       path: Info.plist
       properties:
