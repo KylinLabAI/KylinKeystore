@@ -90,7 +90,8 @@ EXPECTED_C_SYMBOLS = {
 
 # Slots a published asset may use (scripts/build.py EXPECTED_RELEASE_SLOTS).
 SLOTS = (
-    "darwin-x64", "darwin-arm64", "linux-x64", "windows-x64", "ohos-arm64",
+    "darwin-x64", "darwin-arm64", "linux-x64", "windows-x64",
+    "ios-arm64", "android-arm64", "ohos-arm64",
     "cplusplus-any", "python-any", "go-any", "swift-any", "dart-any",
     "js-any", "jslite-any", "java-any", "kotlin-any", "arkts-ohos-arm64",
 )

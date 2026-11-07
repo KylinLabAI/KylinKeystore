@@ -132,18 +132,22 @@ These are the repo-specific decisions a reader of `build.py` should not have to 
   `KYLINKEYSTORE_LIB=build/<p>/<c>/stage/core/lib` — the directory holding the built shared
   library (plus its static sibling) that every wrapper and conformance runner can load directly.
 - **`linux-arm64` is not producible; every other platform with a binding is.** Mobile/OHOS wrappers
-  exist now, so `ios-arm64`, `android-arm64` and `ohos-arm64` are in `PRODUCIBLE_PLATFORMS` — but they
-  still need a real cross toolchain: `mobile_toolchain_env()` requires `xcrun --sdk iphoneos` + a
-  `darwin` host for iOS (the slice is static, wrapped by `xcodebuild -create-xcframework`), an NDK
-  (`ANDROID_NDK_HOME`, else newest `$ANDROID_HOME/ndk/*`) plus the `aarch64-linux-android` linker for
-  Android, and — for OHOS — the OHOS NDK (`<sdk>/native` with `llvm/` + `sysroot/`) discovered from
-  `OHOS_SDK_ROOT`, `DEVECO_SDK_HOME`, `DevEcoSdkRoot`, `DevEcoRoot` or `OHOS_NDK_HOME`, plus the
+  exist now, so `ios-arm64`, `android-arm64` and `ohos-arm64` are in `PRODUCIBLE_PLATFORMS` **and in
+  `EXPECTED_RELEASE_SLOTS`** (OD-1) — and they need a real cross toolchain:
+  `mobile_toolchain_env()` requires `xcrun --sdk iphoneos` + a `darwin` host for iOS (the slice is
+  static, wrapped by `xcodebuild -create-xcframework`), an NDK (`ANDROID_NDK_HOME`, else newest
+  `$ANDROID_HOME/ndk/*`) plus the `aarch64-linux-android` linker for Android, and — for OHOS — the
+  OHOS NDK (`<sdk>/native` with `llvm/` + `sysroot/`) discovered from `OHOS_SDK_ROOT`,
+  `DEVECO_SDK_HOME`, `DevEcoSdkRoot`, `DevEcoRoot` or `OHOS_NDK_HOME`, plus the
   `aarch64-unknown-linux-ohos` rust target. On Windows the NDK's `*.cmd` shim is preferred (the
   extension-less file is a shell script and fails with os error 193). A missing toolchain fails with
-  that exact reason at build time. `linux-arm64` has no wrapper yet, so `resolve_platform()` still
-  rejects it at *argument* time with a one-line reason (`PRODUCIBLE_PLATFORMS`) instead of dying
-  mid-build. `wasm32` follows the same rule: it is an internal build-time Rust target for the js-lite
-  package (`build_wasm_core` + `WASM_TRIPLE`), never a `--platform` slug and never a slot (Engine §3).
+  that exact reason at build time. The plan §6 Phase 6 "3 mobile wrappers" are NOT extra slots: they
+  are the single thin `swift-any`, `kotlin-any` and `dart-any` assets (PackageConfig §2.2.1), and
+  `MOBILE_WRAPPER_MARKERS` makes the iOS/Android/Flutter packaging inside each tarball a release gate.
+  `linux-arm64` has no wrapper yet, so `resolve_platform()` still rejects it at *argument* time with a
+  one-line reason (`PRODUCIBLE_PLATFORMS`) instead of dying mid-build. `wasm32` follows the same rule:
+  it is an internal build-time Rust target for the js-lite package (`build_wasm_core` + `WASM_TRIPLE`),
+  never a `--platform` slug and never a slot (Engine §3).
 - **`PACKAGE_SOURCES = ("pkg",)`** — the core slice and every wrapper are already wrapped into
   version-stamped tarballs in `pkg/`, so `package` must not re-collect the intermediate `.dylib` /
   `.so` / `.a` sitting in `bin`/`lib`.
@@ -154,21 +158,26 @@ These are the repo-specific decisions a reader of `build.py` should not have to 
 - **A local `publish` needs a converged `build/dist/`.** `_assert_release_completeness` (U-4) fails on
   any missing `EXPECTED_RELEASE_SLOTS` entry **regardless of `--strict`**, because a partial release
   would ship an SDK without a platform or a binding. So `publish` on one machine only succeeds after
-  the five core slices, nine compiler-free wrappers and the platform-bound `arkts-ohos-arm64` wrapper
-  have been gathered into `build/dist/` — which is what the CI convergence step does. The gate is why
-  the accidental-partial-release class of defect cannot happen silently.
+  the seven core slices (`darwin-x64/arm64`, `linux-x64`, `windows-x64`, `ios-arm64`,
+  `android-arm64`, `ohos-arm64`), nine compiler-free wrappers and the platform-bound
+  `arkts-ohos-arm64` wrapper have been gathered into `build/dist/` — which is what the CI convergence
+  step does. The gate is why the accidental-partial-release class of defect cannot happen silently.
 - **Two more gates run in `publish` before any store call (plan §6 Phase 6).**
   `_assert_sample_matrix` requires a sample descriptor for every plan §3.2
   platform×language cell, so a missing sample blocks the release even on a host
   that cannot build it; `_assert_release_integrity` requires a matching `.sha256`
   sidecar and in-package metadata (product/version/platform) for every asset, so
   a dropped sidecar (the `darwin-arm64` defect) or a repacked tarball is fatal.
+  It also applies `MOBILE_WRAPPER_MARKERS` (OD-1): `swift-any` must carry the
+  SwiftPM source, `kotlin-any` the Android Gradle library, and `dart-any` the
+  Flutter plugin, so a wrapper tree stripped of its mobile packaging cannot ship
+  as a "mobile wrapper" on the strength of its slot name alone.
   Both are host-independent, so the Woodpecker hub and the GitHub publish path
   enforce the same checks.
-- **`EXPECTED_RELEASE_SLOTS` = 15** (5 core slices + 9 thin `-any` wrappers + `arkts-ohos-arm64`):
-  `darwin-x64`, `darwin-arm64`, `linux-x64`, `windows-x64`, `ohos-arm64`, `cplusplus-any`,
-  `python-any`, `go-any`, `swift-any`, `dart-any`, `js-any`, `jslite-any`, `java-any`, `kotlin-any`,
-  `arkts-ohos-arm64`.
+- **`EXPECTED_RELEASE_SLOTS` = 17** (7 core slices + 9 thin `-any` wrappers + `arkts-ohos-arm64`):
+  `darwin-x64`, `darwin-arm64`, `linux-x64`, `windows-x64`, `ios-arm64`, `android-arm64`,
+  `ohos-arm64`, `cplusplus-any`, `python-any`, `go-any`, `swift-any`, `dart-any`, `js-any`,
+  `jslite-any`, `java-any`, `kotlin-any`, `arkts-ohos-arm64`.
 - **`arkts` is the one platform-bound wrapper.** ArkTS cannot compile native glue at app-build time,
   so `stage_wrapper_arkts` compiles `napi/kylinkeystore_napi.c` with the OHOS NDK clang and ships the
   resulting `libs/arm64-v8a/libkylinkeystore_arkts.so` in a har-shaped package. It links against the
