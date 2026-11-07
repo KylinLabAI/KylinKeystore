@@ -5,8 +5,11 @@ Centralized cross-language conformance suite for KylinKeystore wrappers.
 The suite exists to prove the SDK plan's cross-language invariant: the same
 `name` stored through any wrapper is readable through any other wrapper, with
 identical behaviour on the success and error paths. There is **one** fixture
-(`fixtures/cases.json`) and **one** orchestrator (`runners/conformance.py`);
-each language contributes only a thin JSON-lines RPC process.
+(`fixtures/cases.json`) and **one** conformance orchestrator
+(`runners/conformance.py`); each language contributes only a thin JSON-lines
+RPC process. `runners/e2e.py` is the sibling E2E orchestrator: it reuses the
+same runners and fixture, then adds the interop matrix, masking, ABI, artifact
+and host-boundary cases the plan's §4 defines (E2E-01…E2E-22).
 
 ## Layout
 
@@ -14,6 +17,7 @@ each language contributes only a thin JSON-lines RPC process.
 test/
   fixtures/cases.json          stateful conformance cases (single source of truth)
   runners/conformance.py       orchestrator (builds core + per-language deps, drives runners)
+  runners/e2e.py               cross-language E2E harness (plan §4, E2E-01…E2E-22)
   runners/rust_runner/         Rust RPC process over wrappers/rust
 ```
 
@@ -78,6 +82,54 @@ then `build/<platform>/<config>/obj/cargo/<triple>/{release,debug}/<lib>` inside
 the repo (the layout `scripts/build.py` produces; legacy `target/` walk-ups stay
 as a harmless fallback). It exports the resolved absolute path as
 `KYLINKEYSTORE_LIB` for every runner.
+
+## Cross-language E2E harness (plan §4)
+
+`runners/e2e.py` is the Phase 3 gate. It starts one conformance runner per
+requested language and drives the plan's case list:
+
+| Case | What it proves | Evidence source |
+|------|----------------|-----------------|
+| E2E-01 | the packaged slice loads; a deliberately wrong `KYLINKEYSTORE_LIB` fails closed | runner start + `backend`, Python wrong-path probe |
+| E2E-02 | every wrapper reports the same backend id | shared `backend_name` fixture |
+| E2E-03…E2E-10 | round trip, overwrite, missing, delete-missing, empty, unicode, long | shared fixture, one run per language |
+| E2E-07 | `exists` is true/false for present/absent entries | direct exists probe |
+| E2E-11 | embedded NUL is rejected | shared `embedded_nul_rejected` fixture |
+| E2E-12 | a lone surrogate is rejected before the keystore is touched | Python wrapper probe (other languages: Phase 2 sample self-test) |
+| E2E-13 | write in A, read in B for every ordered pair | interop matrix report |
+| E2E-14 | `str`/`repr`/format never render a value | Python wrapper probe |
+| E2E-15 | error text names the entry/kind, never the value | RPC `invalid_arg` message check |
+| E2E-16 | `last_error` is thread-local | direct C ABI probe in two threads |
+| E2E-17 | no Secret Service and no `pass` fails closed | Linux-only `dbus-run-session` probe |
+| E2E-18 | two processes do not interfere | two runner processes, 6 interleaved rounds |
+| E2E-19 | exactly the six C ABI symbols; header contract | `dumpbin`/`nm` + `cargo test --test abi_header_contract` |
+| E2E-20 | sidecar digest + in-package metadata match the asset | `build/dist/*.tar.gz` |
+| E2E-21 | Go cgo and pure-Go agree | deferred until the open R5 policy is decided |
+| E2E-22 | Credential Manager size boundary is stable | Windows-only 1024/1200/2048 probe |
+
+```bash
+# Build/package a slice, then run every language this host supports.
+python scripts/build.py build --platform windows-x64 --lang rust
+python scripts/build.py package --platform windows-x64
+python test/runners/e2e.py --lang python,node,cpp,go,rust --strict
+
+# Test a published artifact instead of the repo build (requires build/dist).
+python test/runners/e2e.py --lang python,node --mode packaged --no-build
+
+# A single case, with the repo's in-process build.
+python test/runners/e2e.py --lang python --case E2E-19
+```
+
+`--mode` selects the core under test: `auto` prefers the newest
+`build/dist/kylinkeystore-<version>-<host>.tar.gz`, falls back to the repo
+build; `packaged` requires the artifact; `in-process` uses the repo build.
+`--strict` fails on any case that is skipped for a reason that is not one of
+the documented host deferrals above. The harness prints byte lengths, hashes,
+case ids and language names only — never a stored value.
+
+CI wiring: each desktop `test` row runs the harness after the script-owned
+suite; `e2e-core` loads the packaged slice through Python plus one native
+binding per platform (JNA on Windows, Node on macOS, C++ on Linux, plan R12).
 
 ## Fixture schema
 
