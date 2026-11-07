@@ -18,7 +18,7 @@ need more than one process or more than one language:
     E2E-18  two concurrent processes do not interfere
     E2E-19  ABI symbol parity + the header contract test
     E2E-20  packaged artifact integrity (sidecar + in-package metadata)
-    E2E-21  Go cgo vs pure-Go parity (R5-gated; skipped until the policy is fixed)
+    E2E-21  Go CGO_ENABLED=0 fails closed (R5: no pure-Go fallback)
     E2E-22  Windows Credential Manager size boundary
 
 Usage::
@@ -90,9 +90,9 @@ EXPECTED_C_SYMBOLS = {
 
 # Slots a published asset may use (scripts/build.py EXPECTED_RELEASE_SLOTS).
 SLOTS = (
-    "darwin-x64", "darwin-arm64", "linux-x64", "windows-x64",
+    "darwin-x64", "darwin-arm64", "linux-x64", "windows-x64", "ohos-arm64",
     "cplusplus-any", "python-any", "go-any", "swift-any", "dart-any",
-    "js-any", "jslite-any", "java-any", "kotlin-any",
+    "js-any", "jslite-any", "java-any", "kotlin-any", "arkts-ohos-arm64",
 )
 
 SENTINEL = "E2E-SENTINEL-5f3c1a9d"
@@ -661,8 +661,25 @@ def header_contract() -> tuple[bool, str]:
     return True, "cargo test -p kylinkeystore --test abi_header_contract green"
 
 
+PLATFORM_SLUGS = (
+    "darwin-x64", "darwin-arm64", "linux-x64", "windows-x64",
+    "ios-arm64", "android-arm64", "ohos-arm64",
+)
+
+
 def expected_platform(slug: str) -> str:
-    return "any" if slug.endswith("-any") else slug
+    """Platform an asset's metadata must name.
+
+    `<language>-any` wrappers are platform-independent; a platform-bound
+    wrapper (`arkts-ohos-arm64`) names the platform suffix, not the whole
+    slot, so match the longest known platform slug.
+    """
+    if slug.endswith("-any"):
+        return "any"
+    for platform in sorted(PLATFORM_SLUGS, key=len, reverse=True):
+        if slug == platform or slug.endswith("-" + platform):
+            return platform
+    return slug
 
 
 def slot_of(filename: str) -> tuple[str, str] | None:
@@ -670,7 +687,9 @@ def slot_of(filename: str) -> tuple[str, str] | None:
     if not filename.startswith("kylinkeystore-") or not filename.endswith(".tar.gz"):
         return None
     body = filename[len("kylinkeystore-"):-len(".tar.gz")]
-    for slot in SLOTS:
+    # Longest-first: `arkts-ohos-arm64` also ends with `-ohos-arm64`, and the
+    # shorter slot would mis-parse the version as `v0.1.0-arkts`.
+    for slot in sorted(SLOTS, key=len, reverse=True):
         if body.endswith("-" + slot):
             version = body[: -len(slot) - 1]
             if version:
@@ -731,6 +750,61 @@ def artifact_integrity() -> tuple[str, str]:
     if failures:
         return "fail", "; ".join(failures)[:240]
     return "pass", "verified %d asset(s) (sidecar + metadata)" % checked
+
+
+def go_fail_closed_no_cgo(namespace: str, run_id: str) -> tuple[str, str]:
+    """E2E-21 (R5): a CGO_ENABLED=0 Go build must fail closed, not fall back.
+
+    Builds a throwaway module that depends on ``wrappers/go`` and calls ``Get``
+    with ``CGO_ENABLED=0``. The only acceptable outcome is
+    ``backend_unavailable`` from the load step; a success means a second
+    storage backend came back.
+    """
+    if sys.platform == "win32":
+        return "skip", "Windows loads the C ABI through syscall (no cgo needed); R5 changes Unix only"
+    go = shutil.which("go")
+    if go is None:
+        return "skip", "no `go` on PATH"
+    wrapper = REPO_ROOT / "wrappers" / "go"
+    with tempfile.TemporaryDirectory(prefix="kk-e2e21-") as tmp:
+        root = Path(tmp)
+        (root / "go.mod").write_text(
+            "module e2e21\n\ngo 1.22\n\n"
+            "require gitee.com/KylinLab/KylinKeystore/wrappers/go v0.0.0\n\n"
+            "replace gitee.com/KylinLab/KylinKeystore/wrappers/go => %s\n"
+            % wrapper.as_posix(),
+            encoding="utf-8")
+        (root / "main.go").write_text(
+            "package main\n\n"
+            "import (\n"
+            "\t\"fmt\"\n"
+            "\t\"os\"\n\n"
+            "\tks \"gitee.com/KylinLab/KylinKeystore/wrappers/go/kylinkeystore\"\n"
+            ")\n\n"
+            "func main() {\n"
+            "\tif _, err := ks.Get(%r); err != nil {\n"
+            "\t\tfmt.Print(err)\n"
+            "\t\treturn\n"
+            "\t}\n"
+            "\tfmt.Print(\"unexpected success\")\n"
+            "\tos.Exit(1)\n"
+            "}\n" % ("%s.e2e21.%s" % (namespace, run_id)),
+            encoding="utf-8")
+        env = os.environ.copy()
+        env["CGO_ENABLED"] = "0"
+        env["GOFLAGS"] = "-mod=mod"
+        env["GOPROXY"] = "off"
+        env.pop("KYLINKEYSTORE_LIB", None)
+        completed = subprocess.run(
+            [go, "run", "."], cwd=root, env=env,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        text = (completed.stdout + completed.stderr).strip()
+        if completed.returncode != 0:
+            return "fail", "no-cgo probe exited %d: %s" % (
+                completed.returncode, text[-240:])
+        if "backend_unavailable" not in text or "pure-Go fallback" not in text:
+            return "fail", "no-cgo probe did not fail closed: %s" % text[-240:]
+        return "pass", "CGO_ENABLED=0 -> backend_unavailable (no pure-Go fallback)"
 
 
 def fail_closed_linux(library: Path, namespace: str, run_id: str) -> tuple[str, str]:
@@ -968,8 +1042,8 @@ def main() -> int:
                 status, detail = artifact_integrity()
                 allowed_skip = status == "skip"
             elif case == "E2E-21":
-                status, detail = "skip", "Go cgo/pure-Go parity is gated on the open R5 policy decision"
-                allowed_skip = True
+                status, detail = go_fail_closed_no_cgo(namespace, run_id)
+                allowed_skip = status == "skip"
             elif case == "E2E-22":
                 status, detail = windows_size_boundary(env, namespace, run_id)
                 allowed_skip = status == "skip"

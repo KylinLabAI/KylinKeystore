@@ -20,6 +20,11 @@
 # compiler-free `-any` wrappers (js-lite compiles the core to wasm32, so staging
 # that one needs Rust + the wasm target; the other eight need no language toolchain).
 #
+# OHOS (plan §6 Phase 5 / R8) has NO row here: `ohos-arm64` + `arkts-ohos-arm64`
+# need the DevEco NDK and an OHOS-capable runner. The U-4 gate therefore fails
+# this workflow until R8 lands — deliberately: a release that omits the two OHOS
+# slots is not a complete SDK.
+#
 # Release destinations: KylinArtifacts central store ONLY. An SDK gets an
 # `<AppName>-SDK` release repo (and a Gitee mirror job) ONLY when its declared
 # distribution channels include `github-release` / `gitee-release` (Engine §11 /
@@ -76,7 +81,7 @@ jobs:
           echo "     git push origin v0.1.0"
           echo "  3. Dispatch this workflow (Actions -> Run workflow) with RELEASE_TAG=v0.1.0"
 
-  # ─── Build the 13 release slots ─────────────────────────────
+  # ─── Build the 15 declared release slots (2 OHOS slots deferred, R8) ──
   build:
     name: Build (${{ matrix.platform }})
     # Manual `workflow_dispatch` may select an `-rcN` tag; a pre-release must NEVER
@@ -181,6 +186,73 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  # ─── Sample matrix (plan §6 Phase 6) — required before publish ─────────────
+  # Every platform×language cell in plan §3.2 builds and passes its self-test +
+  # acceptance contract. `--strict` makes a missing toolchain fatal, so the
+  # matrix cannot silently shrink; a red sample blocks the release.
+  # ──────────────────────────────────────────────────────────────────────────
+  samples:
+    name: Samples (${{ matrix.os }})
+    if: startsWith(github.event.inputs.RELEASE_TAG, 'v') && !contains(github.event.inputs.RELEASE_TAG, '-rc')
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            dart: true
+            kotlin: true
+          - os: macos-latest
+            dart: true
+            kotlin: true
+            js_lite: true
+          - os: windows-latest
+            dart: false
+            kotlin: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.RELEASE_TAG }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Add wasm32 Rust target (js-lite sample)
+        if: matrix.js_lite
+        run: rustup target add wasm32-unknown-unknown
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: dart-lang/setup-dart@v1
+        if: matrix.dart
+      - name: Provision JNA (Java/Kotlin samples)
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "${RUNNER_TEMP}/jna.jar" \
+            https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.13.0/jna-5.13.0.jar
+          echo "JNA_JAR=${RUNNER_TEMP}/jna.jar" >> "$GITHUB_ENV"
+      - name: Provision the Kotlin compiler (Kotlin samples)
+        if: matrix.kotlin
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "${RUNNER_TEMP}/kotlin.zip" \
+            https://github.com/JetBrains/kotlin/releases/download/v2.2.20/kotlin-compiler-2.2.20.zip
+          unzip -q "${RUNNER_TEMP}/kotlin.zip" -d "${RUNNER_TEMP}"
+          echo "${RUNNER_TEMP}/kotlinc/bin" >> "$GITHUB_PATH"
+          echo "KOTLIN_LIBS=${RUNNER_TEMP}/kotlinc/lib" >> "$GITHUB_ENV"
+      - name: Sample matrix acceptance (accept-all, strict)
+        shell: bash
+        run: python3 scripts/sample_runner.py accept-all --strict
+
   # ─── Publish to KylinArtifacts (central store, DEFAULT for every release) ──
   # Every release asset is published to KylinArtifacts by default — the
   # centralized internal artifact store (Engine §11: full release ingested by
@@ -193,13 +265,15 @@ jobs:
   # FULL tag is used verbatim as the KylinArtifacts version — never stripped.
   publish-kylinartifacts:
     name: Publish to KylinArtifacts (central store)
-    needs: [build]
+    # Phase 6: a red/missing sample blocks the release, alongside a broken build.
+    needs: [build, samples]
     # Same manual-dispatch `-rcN` guard (Engine §5); an upstream skip is a no-op.
     if: |
       startsWith(github.event.inputs.RELEASE_TAG, 'v') &&
       !contains(github.event.inputs.RELEASE_TAG, '-rc') &&
       (!contains(needs.*.result, 'skipped')) &&
-      needs.build.result == 'success'
+      needs.build.result == 'success' &&
+      needs.samples.result == 'success'
     runs-on: ubuntu-latest
     env:
       # KylinArtifacts repo (dual-host: Gitee primary + GitHub mirror)
