@@ -9,14 +9,12 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import ai.kylinlab.kylinkeystore.KylinKeystoreException
 import ai.kylinlab.kylinkeystore.backendName
 import ai.kylinlab.kylinkeystore.delete
 import ai.kylinlab.kylinkeystore.exists
 import ai.kylinlab.kylinkeystore.get
 import ai.kylinlab.kylinkeystore.initialize
 import ai.kylinlab.kylinkeystore.set
-import java.util.UUID
 
 /**
  * Android GUI sample: the five operations plus the in-app self-test (E2E-23).
@@ -78,7 +76,11 @@ class MainActivity : Activity() {
         })
         column.addView(actions)
 
-        column.addView(button("Run self-test (E2E-23)") { output.text = selfTest() })
+        // The same `SelfTest.run()` the instrumented test calls, so the button
+        // and the automated E2E-23 run exercise identical code.
+        column.addView(button("Run self-test (E2E-23)") {
+            output.text = SelfTest.run(prefix).lines.joinToString("\n")
+        })
 
         output = TextView(this).apply {
             textSize = 13f
@@ -114,56 +116,5 @@ class MainActivity : Activity() {
 
     private fun show(line: String) {
         output.text = line
-    }
-
-    private fun selfTest(): String {
-        val lines = mutableListOf<String>()
-        val name = "$prefix/self-test/${UUID.randomUUID()}"
-        val value = "value-${UUID.randomUUID()}"
-        var passed = 0
-        var total = 0
-
-        fun check(label: String, block: () -> Unit) {
-            total += 1
-            try {
-                block()
-                passed += 1
-                lines += "PASS $label"
-            } catch (failure: Throwable) {
-                lines += "FAIL $label: ${failure.message}"
-            }
-        }
-
-        check("set/get round trip") {
-            set(name, value)
-            check(get(name).expose() == value) { "value mismatch" }
-            check(get(name).toString() == "****") { "Secret.toString leaked" }
-        }
-        check("overwrite") {
-            set(name, "second")
-            check(get(name).expose() == "second") { "overwrite failed" }
-        }
-        check("exists") { check(exists(name)) { "exists false after set" } }
-        check("missing get is not_found") {
-            try {
-                get("$name-missing")
-                throw IllegalStateException("missing lookup succeeded")
-            } catch (failure: KylinKeystoreException) {
-                check(failure.code == "not_found") { "code was ${failure.code}" }
-            }
-        }
-        check("delete") {
-            delete(name)
-            check(!exists(name)) { "entry survived delete" }
-        }
-        check("delete missing is ok") { delete(name) }
-        check("backend") { check(backendName() == "os-keystore") { "backend ${backendName()}" } }
-
-        lines += if (passed == total) {
-            "E2E-23 PASS $passed/$total"
-        } else {
-            "E2E-23 FAIL ${total - passed}/$total"
-        }
-        return lines.joinToString("\n")
     }
 }

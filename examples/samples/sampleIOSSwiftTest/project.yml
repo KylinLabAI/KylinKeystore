@@ -28,17 +28,49 @@ targets:
           - "Security"
           - "-framework"
           - "CoreFoundation"
-        CODE_SIGN_STYLE: Automatic
+        # Ad-hoc signing keeps the app's `application-identifier` entitlement,
+        # which the simulator Keychain requires. Unsigned builds get
+        # `backend_unavailable` from every Keychain call.
+        CODE_SIGNING_ALLOWED: YES
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: "-"
     # Link the xcframework, not the loose device archive: a simulator build
     # needs the x86_64/arm64 simulator slice, and a `-lkylinkeystore` + LIBRARY_SEARCH
     # pair picks the device-only `libkylinkeystore.a` and fails with
     # "found architecture 'arm64', required architecture 'x86_64'".
+    # The xcframework carries both slices, so Xcode picks the device or
+    # simulator one from the destination.
     dependencies:
       - framework: vendor/lib/KylinKeystore.xcframework
         embed: false
+        codeSign: false
     info:
       path: Info.plist
       properties:
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+
+  sampleIOSSwiftTestTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: sampleIOSSwiftTest
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGNING_ALLOWED: YES
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: "-"
+
+schemes:
+  sampleIOSSwiftTest:
+    build:
+      targets:
+        sampleIOSSwiftTest: all
+        sampleIOSSwiftTestTests: [test]
+    test:
+      targets:
+        - sampleIOSSwiftTestTests

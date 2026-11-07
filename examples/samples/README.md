@@ -116,19 +116,41 @@ python scripts/build.py build --platform android-arm64 --allow-cross
 python scripts/build.py build --platform ios-arm64 --lang rust   # macOS + Xcode
 ```
 
-`android-arm64` is produced on this Windows host (NDK 28 + the installed
-`aarch64-linux-android` rust target); `ios-arm64` needs a macOS host with Xcode.
+`android-arm64` is produced on any host with NDK 28 and the
+`aarch64-linux-android` rust target; `ios-arm64` needs a macOS host with Xcode
+(the slice carries a lipo'd `arm64` + `x86_64` simulator archive).
+
+### Verified on macOS (E2E-23)
+
+All four mobile samples were run against the real OS keystore, each `run.sh`
+printing `case=E2E-23 result=pass reason=ok`:
+
+| sample | host target | result |
+| --- | --- | --- |
+| `sampleIOSSwiftTest` | Xcode 26.5, iPhone 17 simulator | self-test 7/7 (Keychain) |
+| `sampleIOSDartTest` | same, Flutter 3.44 + CocoaPods | integration test passed (Keychain) |
+| `sampleAndroidKotlinTest` | Android 36 x86_64 emulator, NDK 28 | self-test 7/7 (Android Keystore) |
+| `sampleAndroidDartTest` | same emulator, Flutter 3.44 | integration test passed (Android Keystore) |
+
+```bash
+python3 test/runners/e2e.py --lang rust --case E2E-23 --no-build
+# e2e=E2E-23 result=pass reason=4 mobile sample(s) passed the E2E-23 self-test
+```
+
+The emulator host is x86_64, so the Kotlin/Dart Android runs used a locally
+built x86_64 slice (`cargo build --target x86_64-linux-android` with the NDK
+linker) passed through `KYLINKEYSTORE_ANDROID_LIB` /
+`KYLINKEYSTORE_ANDROID_ABI=x86_64`; `scripts/build.py` still ships only the
+arm64 slice. Flutter 3.44 needs the explicit test file
+(`flutter test integration_test/mobile_smoke_test.dart`), because the directory
+form reports "No tests were found".
 
 ### Deferred verification (mobile)
 
 | item | blocker | what remains unproven |
 | --- | --- | --- |
-| iOS slice link + `.xcframework` | no macOS/Xcode/Swift on this host | `cargo build --target aarch64-apple-ios`, `xcodebuild -create-xcframework`, simulator run |
-| `sampleIOSSwiftTest` | same | Swift compile, Xcode build, in-app E2E-23 |
-| Android in-app E2E-23 | no emulator booted on this host; APK build only | runtime against Android Keystore on an arm64 emulator/device |
-| `sampleAndroidKotlinTest` | same | APK assembly is **verified on this host** (Gradle wrapper added, `:app:assembleDebug` green, APK contains `lib/arm64-v8a/libkylinkeystore.so`); only install + in-app E2E-23 remains (no booted emulator/device) |
-| Flutter iOS plugin link | no CocoaPods/Xcode here | `pod install` + `flutter build ios` |
-| Flutter Android APK | Flutter engine JARs (`io.flutter:arm64_v8a_release`, `flutter_embedding_release`) are not in the Gradle cache and `download.flutter.io` measured ~37 KB/s for a 40.2 MB artifact, so Gradle cannot finish `assembleRelease`; the plugin's `stageCore` / `mergeReleaseNativeLibs` tasks do run and produce `lib/arm64-v8a/libkylinkeystore.so` | download the engine JARs on a normal-bandwidth runner, then APK assembly + in-app self-test on a device |
+| Android on a physical arm64 device | no device attached; the runtime evidence above is an x86_64 emulator | install + in-app self-test on arm64 hardware |
+| iOS device (arm64) run | no signing team/device on this host; only the simulator was exercised | on-device Keychain run with a provisioning profile |
 
 ## OHOS sample (plan §3.2, Phase 5)
 

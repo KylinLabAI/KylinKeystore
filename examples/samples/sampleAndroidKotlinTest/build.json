@@ -5,6 +5,7 @@
   "form": "gui",
   "entry": "app/src/main/kotlin/ai/kylinlab/sampleandroidkotlin/MainActivity.kt",
   "deferred": {
-    "default": "APK assembly is verified on this Windows host (JDK 17+, Android SDK, NDK). Build the slice with `python scripts/build.py build --platform android-arm64 --allow-cross`, then `KYLINKEYSTORE_ANDROID_LIB=<stage>/lib ./gradlew :app:assembleDebug`; the APK packages `lib/arm64-v8a/libkylinkeystore.so` (verified). Deferred only: install + run the in-app self-test (E2E-23) against Android Keystore — this host has no booted arm64 emulator/device."
-  }
+    "default": "`scripts/sample_runner.py` does not attach an Android device, so the sample is verified by hand on macOS (see `verified`)."
+  },
+  "verified": "Android 36 x86_64 emulator + NDK 28: `run.sh` installs the app and its instrumented test, then drives the in-app self-test against Android Keystore; 7/7 checks and `case=E2E-23 result=pass reason=ok`. The emulator host is x86_64, so a locally built `x86_64-linux-android` slice was passed via `KYLINKEYSTORE_ANDROID_LIB` / `KYLINKEYSTORE_ANDROID_ABI=x86_64` (`scripts/build.py` ships only arm64). A physical arm64 device run remains deferred."
 }

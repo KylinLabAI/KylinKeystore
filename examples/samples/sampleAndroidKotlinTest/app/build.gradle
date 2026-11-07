@@ -13,6 +13,7 @@ android {
         targetSdk 34
         versionCode 1
         versionName '0.1.0'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
 
     compileOptions {
@@ -36,10 +37,13 @@ android {
 
 tasks.register('stageCore', Copy) {
     def fromDir = System.getenv('KYLINKEYSTORE_ANDROID_LIB')
+    // `build.py` ships the arm64 slice; an x86_64 emulator host can point at a
+    // locally built x86_64 slice instead for the E2E-23 run.
+    def abi = System.getenv('KYLINKEYSTORE_ANDROID_ABI') ?: 'arm64-v8a'
     if (fromDir != null && !fromDir.isEmpty()) {
         from fromDir
         include 'libkylinkeystore.so'
-        into "$buildDir/jniLibs/arm64-v8a"
+        into "$buildDir/jniLibs/$abi"
     }
 }
 
@@ -47,4 +51,7 @@ tasks.named('preBuild').configure { dependsOn 'stageCore' }
 
 dependencies {
     implementation project(':kylinkeystore-android')
+    androidTestImplementation 'androidx.test:runner:1.3.0'
+    androidTestImplementation 'androidx.test:rules:1.2.0'
+    androidTestImplementation 'junit:junit:4.13.2'
 }

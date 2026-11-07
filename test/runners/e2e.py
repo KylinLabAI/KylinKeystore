@@ -20,6 +20,7 @@ need more than one process or more than one language:
     E2E-20  packaged artifact integrity (sidecar + in-package metadata)
     E2E-21  Go CGO_ENABLED=0 fails closed (R5: no pure-Go fallback)
     E2E-22  Windows Credential Manager size boundary
+    E2E-23  mobile smoke: the iOS / Android samples' built-in self-test
 
 Usage::
 
@@ -61,7 +62,15 @@ DIST = REPO_ROOT / "build" / "dist"
 PYTHON_WRAPPER = REPO_ROOT / "wrappers" / "python"
 PRODUCT = "kylinkeystore"
 
-CASE_ORDER = ["E2E-%02d" % number for number in range(1, 23)]
+CASE_ORDER = ["E2E-%02d" % number for number in range(1, 24)]
+
+# E2E-23 (plan §4.2): each mobile sample ships `run.sh` that boots the
+# simulator/emulator, installs the app and prints the in-app self-test result.
+MOBILE_SAMPLES = {
+    "ios": ("sampleIOSSwiftTest", "sampleIOSDartTest"),
+    "android": ("sampleAndroidKotlinTest", "sampleAndroidDartTest"),
+}
+MOBILE_CASES = 7
 
 # The fixture case -> E2E id mapping (plan §4.1). E2E-07 has its own exists
 # probe: the fixture's exists steps live in two different cases.
@@ -894,6 +903,131 @@ def windows_size_boundary(env: dict[str, str], namespace: str, run_id: str) -> t
 
 
 # -------------------------------------------------------------------------
+# E2E-23: mobile samples
+# -------------------------------------------------------------------------
+
+
+def android_device_ready() -> bool:
+    """One attached emulator/device is enough for the Android samples."""
+    if not shutil.which("adb"):
+        return False
+    try:
+        listing = subprocess.run(["adb", "devices"], capture_output=True,
+                                 text=True, timeout=30).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return any(line.strip().endswith("\tdevice") or " device " in line
+               for line in listing.splitlines()[1:] if line.strip())
+
+
+def run_mobile_sample(sample: str, timeout: int = 1800) -> tuple[str, str]:
+    """Run one sample's `run.sh`; it must report a passing E2E-23 self-test."""
+    directory = REPO_ROOT / "examples" / "samples" / sample
+    script = directory / "run.sh"
+    if not script.is_file():
+        return "fail", "%s: run.sh missing" % sample
+    try:
+        result = subprocess.run(
+            [str(script)], cwd=str(directory), capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=timeout,
+            env=os.environ.copy())
+    except subprocess.TimeoutExpired:
+        return "fail", "%s: timed out after %d min" % (sample, timeout // 60)
+    except OSError as error:
+        return "fail", "%s: cannot run run.sh (%s)" % (sample, error)
+    output = (result.stdout or "") + "\n" + (result.stderr or "")
+    # Every run.sh uses exit 2 for "this host cannot run the sample" (missing
+    # slice or no attached simulator/emulator); that is a documented deferral,
+    # not a test failure. Never let it mask an explicit `result=fail`.
+    if result.returncode == 2 and "result=fail" not in output:
+        reason = [line.strip() for line in output.splitlines() if line.strip()]
+        return "skip", "%s: %s" % (
+            sample, reason[-1] if reason else "run.sh reported a host blocker")
+    reported = re.findall(
+        r"case=E2E-(\d+) result=(pass|fail|skip) reason=(\S+)", output)
+    dart_pass = re.search(r"E2E-23 PASS (\d+)/(\d+)", output)
+    failing = [case for case, status, _ in reported if status != "pass"]
+    if failing:
+        detail = [reason for case, status, reason in reported if status != "pass"]
+        return "fail", "%s: %s failed (%s)" % (sample, ", ".join(failing), detail[0])
+    if result.returncode != 0:
+        tail = [line for line in output.splitlines() if "FAIL" in line or "error:" in line]
+        return "fail", "%s: exit %d%s" % (
+            sample, result.returncode, (": " + tail[-1]) if tail else "")
+    if reported:
+        return "pass", "%s: %d cases" % (sample, len(reported))
+    if dart_pass:
+        passed, total = int(dart_pass.group(1)), int(dart_pass.group(2))
+        if passed == total and total >= MOBILE_CASES:
+            return "pass", "%s: %d/%d cases" % (sample, passed, total)
+        return "fail", "%s: reported %d/%d cases" % (sample, passed, total)
+    return "fail", "%s: no E2E-23 report in the output" % sample
+
+
+def mobile_smoke() -> tuple[str, str, list[str]]:
+    """E2E-23: drive every mobile sample this host can build; skip explicitly."""
+    if os.environ.get("KYLINKEYSTORE_SKIP_MOBILE_E2E"):
+        return "skip", "mobile samples disabled by KYLINKEYSTORE_SKIP_MOBILE_E2E", []
+    rows: list[str] = []
+    failures: list[str] = []
+    attempted = 0
+    passed = 0
+
+    if sys.platform == "darwin" and shutil.which("xcrun") and shutil.which("xcodebuild"):
+        if shutil.which("xcodegen"):
+            attempted += 1
+            status, detail = run_mobile_sample(MOBILE_SAMPLES["ios"][0])
+        else:
+            status, detail = "skip", "xcodegen absent"
+        rows.append("mobile ios sample=%s result=%s reason=%s" % (
+            MOBILE_SAMPLES["ios"][0], status, detail))
+        if status == "fail":
+            failures.append(detail)
+        elif status == "pass":
+            passed += 1
+
+        if shutil.which("flutter"):
+            attempted += 1
+            status, detail = run_mobile_sample(MOBILE_SAMPLES["ios"][1])
+        else:
+            status, detail = "skip", "flutter absent"
+        rows.append("mobile ios sample=%s result=%s reason=%s" % (
+            MOBILE_SAMPLES["ios"][1], status, detail))
+        if status == "fail":
+            failures.append(detail)
+        elif status == "pass":
+            passed += 1
+    else:
+        rows.append("mobile ios sample=- result=skip reason=no-ios-toolchain")
+
+    if android_device_ready():
+        for sample in MOBILE_SAMPLES["android"]:
+            if sample.endswith("DartTest") and not shutil.which("flutter"):
+                rows.append("mobile android sample=%s result=skip reason=flutter_absent" % sample)
+                continue
+            attempted += 1
+            status, detail = run_mobile_sample(sample)
+            rows.append("mobile android sample=%s result=%s reason=%s" % (
+                sample, status, detail))
+            if status == "fail":
+                failures.append(detail)
+            elif status == "pass":
+                passed += 1
+    else:
+        rows.append("mobile android sample=- result=skip reason=no-android-device")
+
+    if failures:
+        return "fail", "; ".join(failures)[:220], rows
+    if attempted == 0:
+        return "skip", "no mobile toolchain on this host", rows
+    if passed == 0:
+        # Every attempt was skipped (usually a prebuilt slice is absent): this
+        # is a deferral, not a green run.
+        return "skip", "no mobile sample could run on this host", rows
+    return "pass", "%d mobile sample(s) passed the E2E-23 self-test" % passed, rows
+
+
+# -------------------------------------------------------------------------
 # Orchestration
 # -------------------------------------------------------------------------
 
@@ -1047,6 +1181,9 @@ def main() -> int:
                 allowed_skip = status == "skip"
             elif case == "E2E-22":
                 status, detail = windows_size_boundary(env, namespace, run_id)
+                allowed_skip = status == "skip"
+            elif case == "E2E-23":
+                status, detail, rows = mobile_smoke()
                 allowed_skip = status == "skip"
             else:  # pragma: no cover - CASE_ORDER is authoritative
                 status, detail = "fail", "unknown case"
