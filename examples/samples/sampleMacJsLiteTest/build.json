@@ -1,0 +1,12 @@
+{
+  "sample": "sampleMacJsLiteTest",
+  "language": "js-lite",
+  "platform": "macos-arm64",
+  "form": "cli",
+  "entry": "main.js",
+  "shared": "../_shared/js-lite/sample.js",
+  "env": {
+    "KYLINKEYSTORE_WASM": "build/<platform>/<config>/obj/cargo/wasm32-unknown-unknown/<config>/kylinkeystore.wasm"
+  },
+  "notes": "Host runtime: the WASM module from the packaged jslite-any package; the host adapter is the native Node addon (wrappers/node). The sample is host-independent, so the same folder runs on Windows/macOS/Linux. A real browser host remains deferred (wrappers/js-lite/README.md)."
+}

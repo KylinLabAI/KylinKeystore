@@ -69,6 +69,28 @@ of the same invariant `publish`'s `_assert_release_completeness` enforces (publi
 rejects illegal tokens); run it without `--strict` when the point is to record which slots a given
 host cannot produce.
 
+## Desktop sample matrix (`scripts/sample_runner.py`)
+
+`examples/samples/` holds one folder per desktop catalog entry (plan §3.2). This
+runner is the only build/execute entry for them; it never compiles `core/src`
+into a sample (the Rust sample's documented static crate dependency is the one
+exception).
+
+| Call | Purpose |
+|---|---|
+| `python scripts/sample_runner.py list` | catalog + whether this host can run each sample |
+| `… build <sample>` | build a single sample |
+| `… run <sample> -- <args>` | build + execute the CLI |
+| `… accept <sample>` | Phase-2 checks: self-test `0`, wrong `KYLINKEYSTORE_LIB` → `2`, argv value → `1`, stdin round trip |
+| `… accept-all` | every host-runnable sample, one exit code |
+
+Core input: it extracts the packaged slice (`build/<host>/<config>/pkg/*-<host>.tar.gz`)
+under `build/samples/<host>/<config>/vendor/`; the repo-local `stage/core` slice
+is the documented fallback. The js-lite sample consumes the packaged
+`jslite-any` module. Runtime artifacts stay under `build/samples/` (covered by
+the existing `/build/` ignore rule). Deferred host/toolchain items are listed in
+`examples/samples/README.md`.
+
 ## Recorded decisions
 
 These are the repo-specific decisions a reader of `build.py` should not have to re-derive.

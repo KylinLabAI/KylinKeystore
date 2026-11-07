@@ -1,0 +1,8 @@
+{
+  "sample": "sampleMacNodeTest",
+  "language": "node",
+  "platform": "macos-arm64",
+  "form": "cli",
+  "entry": "main.js",
+  "shared": "../_shared/node/sample.js"
+}

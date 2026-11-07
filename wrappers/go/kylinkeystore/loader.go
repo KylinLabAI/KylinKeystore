@@ -22,7 +22,10 @@ var defaultABI, loadErr = loadABI()
 
 func abiFor(op string) (abi, error) {
 	if loadErr != nil {
-		return nil, &Error{Code: CodeBackendUnavailable, Op: op, Detail: loadErr.Error()}
+		// `Op: "load"` marks a library-resolution failure, matching the other
+		// wrappers: callers (samples, harnesses) distinguish "core library not
+		// loadable" from "backend unavailable" by op, not by detail text.
+		return nil, &Error{Code: CodeBackendUnavailable, Op: "load", Detail: loadErr.Error()}
 	}
 	return defaultABI, nil
 }

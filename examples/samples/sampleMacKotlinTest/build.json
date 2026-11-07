@@ -1,0 +1,8 @@
+{
+  "sample": "sampleMacKotlinTest",
+  "language": "kotlin",
+  "platform": "macos-arm64",
+  "form": "cli",
+  "entry": "Main.kt",
+  "shared": "../_shared/kotlin/Sample.kt"
+}

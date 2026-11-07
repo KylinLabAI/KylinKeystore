@@ -1,0 +1,8 @@
+{
+  "sample": "sampleLinuxKotlinTest",
+  "language": "kotlin",
+  "platform": "linux-x64",
+  "form": "cli",
+  "entry": "Main.kt",
+  "shared": "../_shared/kotlin/Sample.kt"
+}

@@ -1,0 +1,8 @@
+{
+  "sample": "sampleMacCppTest",
+  "language": "cpp",
+  "platform": "macos-arm64",
+  "form": "cli",
+  "entry": "main.cpp",
+  "shared": "../_shared/cpp/sample.cpp"
+}
