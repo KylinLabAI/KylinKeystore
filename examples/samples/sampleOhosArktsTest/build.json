@@ -1,0 +1,10 @@
+{
+  "name": "sampleOhosArktsTest",
+  "platform": "ohos",
+  "language": "arkts",
+  "form": "gui",
+  "entry": "entry/src/main/ets/pages/Index.ets",
+  "deferred": {
+    "default": "Install + run the in-app self-test (E2E-23) on OHOS: no `hdc` device/emulator target is attached to this host. The wrapper's native artifacts are compiled and verified here (`build --platform ohos-arm64 --lang rust,arkts --allow-cross`); the HAP itself is assembled by DevEco/hvigor (see README.md)."
+  }
+}

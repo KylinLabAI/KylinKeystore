@@ -24,6 +24,7 @@ Every wrapper shares the same stable error codes:
 | `swift` | ⚠️ | Sources + runner + XCTest delivered; runner is registered in the conformance matrix (build-then-run, so SwiftPM's log never pollutes the JSON-lines pipe); `swift build`/`swift test`/conformance still **deferred** (no `swiftc` on this host); Windows loader fail-closed; iOS links the static slice directly (`#if os(iOS)`) — see [`swift/README.md`](swift/README.md). |
 | `kotlin` | ✅ | Desktop: JNA (+ gson in the runner), offline embeddable compiler; plain-`main` test harness. Android: `wrappers/kotlin/android` Gradle library over the JNI bridge (`core/src/jni_bridge.rs`); `sampleAndroidKotlinTest` builds a debug APK on this host (`jniLibs/arm64-v8a/libkylinkeystore.so` verified); on-device run deferred. |
 | `dart` | ✅ | `dart:ffi` + `package:ffi`; `dart test` suite (12 tests). Mobile resolution (iOS process image / Android `libkylinkeystore.so`) plus the `wrappers/dart/flutter` plugin and the two Flutter samples — `flutter analyze` clean; APK/device run deferred. |
+| `arkts` | ⚠️ | OHOS ArkTS: an `.ets` facade over a prebuilt NAPI C module (`napi/kylinkeystore_napi.c`) that forwards to the C ABI; the core's OHOS backend calls the system Asset Store (`core/src/ohos.rs`). Platform-bound: staged only as `arkts-ohos-arm64`. Slice + NAPI module compile and the package is **verified on this host** (OHOS NDK); `.har` assembly and on-device E2E-23 deferred (no hvigor/ohpm resolution or `hdc` target here) — see [`arkts/README.md`](arkts/README.md). |
 
 ## Rust
 
@@ -247,6 +248,27 @@ slice linked into the app, so the six C-ABI functions resolve directly
 (declared through the app's bridging header) — no `dlopen`, which iOS apps
 cannot use for a bundled library. See [`swift/README.md`](swift/README.md).
 
+## ArkTS (OHOS)
+
+```ts
+import { KylinKeystore } from '@kylinlab/kylinkeystore';
+
+KylinKeystore.set('appid.secretid', secret);
+const stored = KylinKeystore.get('appid.secretid'); // null when absent
+const signingKey = stored?.expose();                 // the only reader
+```
+
+The `.ets` facade is a thin binding over `libs/arm64-v8a/libkylinkeystore_arkts.so`
+(a NAPI C module), which forwards to the same six C-ABI symbols in
+`libkylinkeystore.so`. `Secret.toString()` renders `****`; `delete` maps to the
+NAPI `remove` export because `delete` is a reserved word in ArkTS. The core's
+OHOS backend (`core/src/ohos.rs`) uses the system Asset Store
+(`libasset_ndk.z.so`) with `alias` = name and `secret` = value, so there is no
+plaintext fallback. Because ArkTS cannot compile native glue at app-build time,
+this is the one platform-bound wrapper (`arkts-ohos-arm64`, never `-any`).
+Details, platform limits and the evidence table:
+[`arkts/README.md`](arkts/README.md).
+
 ## Library resolution
 
 The C-ABI wrappers share one library-resolution contract, first match wins:
@@ -268,8 +290,10 @@ directly, so there is no shared library and no resolution step.
 
 On mobile there is no loader search path to rely on: iOS resolves against the
 process image (the slice is static, linked into the app), and Android opens the
-APK-packaged `libkylinkeystore.so` by name. Both are out-of-tree additions to the
-contract above — desktop resolution is unchanged.
+APK-packaged `libkylinkeystore.so` by name. OHOS is the same: the NAPI module is
+loaded from the app's `libs/arm64-v8a/` and resolves `libkylinkeystore.so` from
+that directory. All three are out-of-tree additions to the contract above —
+desktop resolution is unchanged.
 
 ## Shared guard order
 
