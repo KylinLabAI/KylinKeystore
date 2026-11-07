@@ -138,19 +138,26 @@ steps:
         # Self-heal: if an earlier run died between its mutation and restore,
         # the captured "default" is that run's tmp keychain — drop it and fall
         # back to the real login keychain instead of re-adopting the stale path.
-        ORIG_DEFAULT="$(security default-keychain -d user | sed -e 's/^[[:space:]]*//' -e 's/"//g')"
+        # This agent genuinely has NO default keychain (SecKeychainCopyDomainDefault
+        # returned "A default keychain could not be found"), so an empty result
+        # is a valid state, not an error: capture it quietly.
+        ORIG_DEFAULT="$(security default-keychain -d user 2>/dev/null | sed -e 's/^[[:space:]]*//' -e 's/"//g' || true)"
         if [ -n "$ORIG_DEFAULT" ] && [ ! -e "$ORIG_DEFAULT" ]; then ORIG_DEFAULT=""; fi
         if [ "$(basename "$ORIG_DEFAULT")" = "kylin-ci.keychain-db" ]; then ORIG_DEFAULT="$LOGIN_KC"; fi
         if [ -n "$ORIG_DEFAULT" ] && [ ! -e "$ORIG_DEFAULT" ]; then ORIG_DEFAULT=""; fi
-        ORIG_LIST="$(security list-keychains -d user | sed -e 's/^[[:space:]]*//' -e 's/"//g' | tr '\n' ' ')"
+        ORIG_LIST="$(security list-keychains -d user 2>/dev/null | sed -e 's/^[[:space:]]*//' -e 's/"//g' | tr '\n' ' ' || true)"
         restore_prefs() {
-          if [ -n "$ORIG_LIST" ]; then security list-keychains -d user -s $ORIG_LIST; fi
+          if [ -n "$ORIG_LIST" ]; then
+            security list-keychains -d user -s $ORIG_LIST
+          else
+            security list-keychains -d user -s /Library/Keychains/System.keychain
+          fi
           if [ -n "$ORIG_DEFAULT" ]; then
             security default-keychain -d user -s "$ORIG_DEFAULT"
-            security delete-keychain "$KC" 2>/dev/null || true
-          else
-            security list-keychains -d user -s "$KC" $ORIG_LIST
-            echo "WARNING: no prior user-domain default; leaving $KC usable in TMPDIR" >&2
+          fi
+          security delete-keychain "$KC" 2>/dev/null || true
+          if [ -z "$ORIG_DEFAULT" ]; then
+            echo "WARNING: agent had no user-domain default keychain; restored the default-less state" >&2
           fi
           echo "user-domain keychain preferences restored (kc=$KC)"
         }
