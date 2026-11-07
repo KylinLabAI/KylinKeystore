@@ -53,3 +53,6 @@ local.properties
 .kotlin/
 *.apk
 *.aab
+# Build-time iOS staging slot for the static slice (never committed; the
+# `Frameworks` tree is also dropped from wrapper packages in build.py).
+wrappers/dart/flutter/ios/Frameworks/
