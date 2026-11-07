@@ -225,20 +225,29 @@ private func platformSymbol(_ handle: LibraryHandle, _ name: String) -> UnsafeMu
     return nil
     #elseif os(iOS)
     // The bridging header imports `core/include/kylinkeystore.h`, so each C
-    // function is a directly addressable symbol.
+    // function is a directly addressable symbol. It must be typed as a C
+    // function pointer first: a plain Swift reference to the imported function
+    // is a 16-byte function value, and bit-casting that to a pointer traps at
+    // runtime ("different sizes").
     switch name {
     case "kylinkeystore_set":
-        return unsafeBitCast(kylinkeystore_set, to: UnsafeMutableRawPointer.self)
+        let function: SetFn = kylinkeystore_set
+        return unsafeBitCast(function, to: UnsafeMutableRawPointer.self)
     case "kylinkeystore_get":
-        return unsafeBitCast(kylinkeystore_get, to: UnsafeMutableRawPointer.self)
+        let function: GetFn = kylinkeystore_get
+        return unsafeBitCast(function, to: UnsafeMutableRawPointer.self)
     case "kylinkeystore_delete":
-        return unsafeBitCast(kylinkeystore_delete, to: UnsafeMutableRawPointer.self)
+        let function: SimpleFn = kylinkeystore_delete
+        return unsafeBitCast(function, to: UnsafeMutableRawPointer.self)
     case "kylinkeystore_exists":
-        return unsafeBitCast(kylinkeystore_exists, to: UnsafeMutableRawPointer.self)
+        let function: SimpleFn = kylinkeystore_exists
+        return unsafeBitCast(function, to: UnsafeMutableRawPointer.self)
     case "kylinkeystore_backend_name":
-        return unsafeBitCast(kylinkeystore_backend_name, to: UnsafeMutableRawPointer.self)
+        let function: TextFn = kylinkeystore_backend_name
+        return unsafeBitCast(function, to: UnsafeMutableRawPointer.self)
     case "kylinkeystore_last_error":
-        return unsafeBitCast(kylinkeystore_last_error, to: UnsafeMutableRawPointer.self)
+        let function: TextFn = kylinkeystore_last_error
+        return unsafeBitCast(function, to: UnsafeMutableRawPointer.self)
     default:
         return nil
     }

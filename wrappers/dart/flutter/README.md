@@ -30,8 +30,11 @@ cp -R build/ios-arm64/release/stage/core/lib/KylinKeystore.xcframework \
 (cd ../.. && flutter build ios)
 ```
 
-The iOS simulator path is verified on macOS: `sampleIOSDartTest`'s
-`integration_test/mobile_smoke_test.dart` drives the in-app E2E-23 self-test on
-an iPhone simulator. Android runtime verification needs an arm64 device/emulator
-(the shipped slice is arm64-v8a; an Intel emulator additionally needs an x86_64
-core build, which `scripts/build.py` does not produce).
+Both simulator/emulator paths are verified on macOS: `sampleIOSDartTest` and
+`sampleAndroidDartTest` drive the in-app E2E-23 self-test through
+`integration_test/mobile_smoke_test.dart`. The Android run used an x86_64
+emulator with a locally built `x86_64-linux-android` slice
+(`KYLINKEYSTORE_ANDROID_ABI=x86_64`; `scripts/build.py` ships only arm64). Flutter
+3.44 requires the explicit test file — the `flutter test integration_test`
+directory form reports "No tests were found". A physical arm64 device run remains
+deferred (no device attached).

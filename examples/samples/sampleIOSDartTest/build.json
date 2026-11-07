@@ -7,5 +7,5 @@
   "deferred": {
     "default": "`scripts/sample_runner.py` does not boot iOS simulators, so the sample is verified by hand on macOS (see `verified`)."
   },
-  "verified": "macOS 26.5 SDK, iPhone 17 simulator: `flutter test integration_test -d \"iPhone 17\"` drives the in-app E2E-23 self-test and asserts `E2E-23 PASS 7/7` after staging `KylinKeystore.xcframework` into the plugin's `ios/Frameworks/`."
+  "verified": "Xcode 26.5 / iPhone 17 simulator, Flutter 3.44: `run.sh` stages `KylinKeystore.xcframework` into the plugin's `ios/Frameworks/`, runs `pod install`, then `flutter test integration_test/mobile_smoke_test.dart -d \"iPhone 17\"`; the test asserts and prints `E2E-23 PASS 7/7` against the Keychain. An on-device (arm64) run remains deferred."
 }

@@ -58,11 +58,14 @@ kotlin {
 }
 
 val coreLibDir = System.getenv("KYLINKEYSTORE_ANDROID_LIB")
+// `build.py` ships the arm64 slice; an x86_64 emulator host can point at a
+// locally built x86_64 slice instead for the E2E-23 run.
+val coreAbi = System.getenv("KYLINKEYSTORE_ANDROID_ABI") ?: "arm64-v8a"
 if (!coreLibDir.isNullOrBlank()) {
     tasks.register<Copy>("stageCore") {
         from(coreLibDir)
         include("libkylinkeystore.so")
-        into("build/jniLibs/arm64-v8a")
+        into("build/jniLibs/$coreAbi")
     }
     tasks.named("preBuild") { dependsOn("stageCore") }
 }

@@ -9,7 +9,7 @@ identical behaviour on the success and error paths. There is **one** fixture
 (`runners/conformance.py`); each language contributes only a thin JSON-lines
 RPC process. `runners/e2e.py` is the sibling E2E orchestrator: it reuses the
 same runners and fixture, then adds the interop matrix, masking, ABI, artifact
-and host-boundary cases the plan's §4 defines (E2E-01…E2E-22).
+and host-boundary cases the plan's §4 defines (E2E-01…E2E-23).
 
 ## Layout
 
@@ -17,7 +17,7 @@ and host-boundary cases the plan's §4 defines (E2E-01…E2E-22).
 test/
   fixtures/cases.json          stateful conformance cases (single source of truth)
   runners/conformance.py       orchestrator (builds core + per-language deps, drives runners)
-  runners/e2e.py               cross-language E2E harness (plan §4, E2E-01…E2E-22)
+  runners/e2e.py               cross-language E2E harness (plan §4, E2E-01…E2E-23)
   runners/rust_runner/         Rust RPC process over wrappers/rust
 ```
 
@@ -106,6 +106,7 @@ requested language and drives the plan's case list:
 | E2E-20 | sidecar digest + in-package metadata match the asset | `build/dist/*.tar.gz` |
 | E2E-21 | Go `CGO_ENABLED=0` fails closed (no pure-Go fallback) | throwaway module calling `Get`, expects `backend_unavailable` |
 | E2E-22 | Credential Manager size boundary is stable | Windows-only 1024/1200/2048 probe |
+| E2E-23 | mobile samples pass their in-app self-test against the real OS keystore | each sample's `run.sh` on an iOS simulator / Android emulator |
 
 ```bash
 # Build/package a slice, then run every language this host supports.
@@ -118,7 +119,20 @@ python test/runners/e2e.py --lang python,node --mode packaged --no-build
 
 # A single case, with the repo's in-process build.
 python test/runners/e2e.py --lang python --case E2E-19
+
+# E2E-23: all four mobile samples, reusing prebuilt slices on a macOS host
+# (the simulator/emulator must be booted; adb must be on PATH).
+KYLINKEYSTORE_IOS_SLICE=build/ios-arm64/release/stage/core \
+KYLINKEYSTORE_ANDROID_LIB=/path/to/x86_64-android/lib \
+KYLINKEYSTORE_ANDROID_ABI=x86_64 \
+  python test/runners/e2e.py --lang rust --case E2E-23 --no-build
 ```
+
+`E2E-23` builds nothing itself: each sample's `run.sh` stages the slice named by
+`KYLINKEYSTORE_IOS_SLICE` / `KYLINKEYSTORE_ANDROID_LIB` (with
+`KYLINKEYSTORE_ANDROID_ABI` selecting the ABI directory) and drives the in-app
+self-test. The case reports `skip` when the iOS toolchain is absent or no Android
+device is attached; `KYLINKEYSTORE_SKIP_MOBILE_E2E=1` force-skips it.
 
 `--mode` selects the core under test: `auto` prefers the newest
 `build/dist/kylinkeystore-<version>-<host>.tar.gz`, falls back to the repo
@@ -129,8 +143,9 @@ E2E-17 outside Linux (or when `pass` is installed), E2E-21 on Windows or
 without a `go` toolchain (R5 changes Unix only), E2E-22 outside Windows,
 E2E-20 with an empty `build/dist`, E2E-19 when the symbol tool is absent, and
 E2E-13 on macOS (the Keychain is per-app, plan §7 R9, until a shared access
-group is verified). The harness prints byte lengths,
-hashes, case ids and language names only — never a stored value.
+group is verified), and E2E-23 when the host has no iOS toolchain or no attached
+Android device (or `KYLINKEYSTORE_SKIP_MOBILE_E2E` is set). The harness prints
+byte lengths, hashes, case ids and language names only — never a stored value.
 
 CI wiring: each desktop `test` row runs the harness after the script-owned
 suite; `e2e-core` loads the packaged slice through Python plus one native

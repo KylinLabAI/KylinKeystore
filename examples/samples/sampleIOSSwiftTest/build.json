@@ -5,6 +5,7 @@
   "form": "gui",
   "entry": "Sources/ContentView.swift",
   "deferred": {
-    "default": "requires macOS with Xcode and the iOS SDK. Produce the slice with `python3 scripts/build.py build --platform ios-arm64`, then `bash stage.sh` and build with Xcode/XcodeGen; no Xcode or Swift toolchain exists on this host, and no simulator is booted by its verification."
-  }
+    "default": "`scripts/sample_runner.py` does not boot iOS simulators, so the sample is verified by hand on macOS (see `verified`)."
+  },
+  "verified": "Xcode 26.5, iPhone 17 simulator: `run.sh` stages the xcframework and runs the XCTest that drives the in-app self-test against the Keychain; 7/7 checks and `case=E2E-23 result=pass reason=ok`. An on-device (arm64) run still needs a signing team and remains deferred."
 }
