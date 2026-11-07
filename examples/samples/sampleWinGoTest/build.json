@@ -1,0 +1,8 @@
+{
+  "sample": "sampleWinGoTest",
+  "language": "go",
+  "platform": "windows-x64",
+  "form": "cli",
+  "entry": "main.go",
+  "shared": "../_shared/go"
+}

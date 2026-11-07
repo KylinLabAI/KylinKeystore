@@ -1,0 +1,9 @@
+{
+  "sample": "sampleMacSwiftTest",
+  "language": "swift",
+  "platform": "macos-arm64",
+  "form": "cli",
+  "entry": "Sources/sampleMacSwiftTest/main.swift",
+  "shared": null,
+  "notes": "Requires the Swift toolchain (macOS/Xcode); build, run and acceptance are deferred on this Windows host."
+}

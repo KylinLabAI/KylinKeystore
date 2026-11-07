@@ -1,0 +1,13 @@
+[package]
+name = "sample-mac-rust-test"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "KylinKeystore desktop sample (Rust CLI + self-test over the Rust wrapper)"
+
+[dependencies]
+kylinkeystore-wrapper = { path = "../../../wrappers/rust" }
+
+# Standalone workspace: this sample is not a member of the repo's core workspace,
+# and must not inherit its profile/settings.
+[workspace]

@@ -1,0 +1,8 @@
+{
+  "sample": "sampleLinuxGoTest",
+  "language": "go",
+  "platform": "linux-x64",
+  "form": "cli",
+  "entry": "main.go",
+  "shared": "../_shared/go"
+}

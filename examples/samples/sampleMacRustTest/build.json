@@ -1,0 +1,9 @@
+{
+  "sample": "sampleMacRustTest",
+  "language": "rust",
+  "platform": "macos-arm64",
+  "form": "cli",
+  "entry": "src/main.rs",
+  "shared": null,
+  "notes": "Rust wrapper links the core crate statically; exit-code 2 (core library not loadable) is not applicable."
+}

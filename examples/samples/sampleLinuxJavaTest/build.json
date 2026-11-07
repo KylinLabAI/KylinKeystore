@@ -1,0 +1,8 @@
+{
+  "sample": "sampleLinuxJavaTest",
+  "language": "java",
+  "platform": "linux-x64",
+  "form": "cli",
+  "entry": "Main.java",
+  "shared": "../_shared/java/Sample.java"
+}
