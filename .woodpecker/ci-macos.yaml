@@ -164,20 +164,31 @@ steps:
         # Runs on EVERY exit — green, red, or provisioning failure — so a
         # failing gate can never poison this shared agent's keychain prefs.
         trap restore_prefs EXIT
-        security create-keychain -p "$PASS" "$KC"
+        echo "[kc] creating $KC" >&2
+        security create-keychain -p "$PASS" "$KC" </dev/null
+        echo "[kc] created" >&2
         # Unlocked for the whole (long) sample matrix; no lock-on-sleep.
-        security set-keychain-settings -ut 21600 "$KC"
-        security unlock-keychain -p "$PASS" "$KC"
+        security set-keychain-settings -ut 21600 "$KC" </dev/null
+        echo "[kc] settings applied" >&2
+        security unlock-keychain -p "$PASS" "$KC" </dev/null
+        echo "[kc] unlocked" >&2
         # The tmp keychain goes FIRST but the existing ones stay in the list
         # (standard keychain paths under the real home contain no spaces).
-        security list-keychains -d user -s "$KC" $ORIG_LIST
+        security list-keychains -d user -s "$KC" $ORIG_LIST </dev/null
+        echo "[kc] search list set" >&2
         # THE one setting the keyring backend reads: the user-domain default.
-        security default-keychain -d user -s "$KC"
-        # Prove the plumbing through the DEFAULT keychain / search list — the
-        # same resolution path the SDK's Rust/Swift samples use.
-        security add-generic-password -a probe -s kylin-ci-keychain-probe -w probe
-        security find-generic-password -a probe -s kylin-ci-keychain-probe >/dev/null
-        security delete-generic-password -a probe -s kylin-ci-keychain-probe >/dev/null
+        security default-keychain -d user -s "$KC" </dev/null
+        echo "[kc] default set: $(security default-keychain -d user 2>/dev/null | sed -e 's/^[[:space:]]*//' -e 's/"//g')" >&2
+        # Probe the tmp keychain EXPLICITLY (positional keychain) so this check
+        # cannot block on default/search-list resolution; the samples below are
+        # the real test of the default path the keyring backend uses. stdin is
+        # closed so a prompt fails fast instead of hanging the agent slot.
+        security add-generic-password -a probe -s kylin-ci-keychain-probe -w probe -T /usr/bin/security "$KC" </dev/null
+        echo "[kc] probe added" >&2
+        security find-generic-password -a probe -s kylin-ci-keychain-probe "$KC" </dev/null >/dev/null
+        echo "[kc] probe found" >&2
+        security delete-generic-password -a probe -s kylin-ci-keychain-probe "$KC" </dev/null >/dev/null
+        echo "[kc] probe deleted" >&2
         echo "ephemeral keychain ready: $KC (user-domain default, unlocked)"
       # ── Sample toolchain provisioning (Java + Kotlin rows) ─────────────────
       # `--strict` makes a missing artifact fatal, and pipeline #11 deferred
