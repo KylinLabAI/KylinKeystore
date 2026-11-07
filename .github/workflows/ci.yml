@@ -148,6 +148,15 @@ jobs:
         if: runner.os != 'Linux'
         shell: bash
         run: python3 "$SCRIPT" test --lang "${{ matrix.langs }}" --version "${{ github.event.inputs.RELEASE_TAG }}" --strict
+      # Plan §6 Phase 3: the cross-language E2E harness runs every registered
+      # language of this row against the row's core build, then adds the
+      # interop matrix, masking, ABI and artifact cases. `--strict` makes an
+      # undocumented skip a failure; the documented host deferrals (E2E-17
+      # outside Linux, E2E-21 while R5 is open) stay skips.
+      - name: Cross-language E2E harness (plan §4)
+        if: runner.os != 'Linux'
+        shell: bash
+        run: python3 test/runners/e2e.py --mode in-process --no-build --lang "${{ matrix.langs }}" --strict
       - name: Static checks + unit + conformance (Linux, under D-Bus + gnome-keyring)
         if: runner.os == 'Linux'
         shell: bash
@@ -157,6 +166,7 @@ jobs:
           dbus-run-session -- bash -c '
             eval "$(echo -n "" | gnome-keyring-daemon --unlock --replace --components=secrets)"
             python3 "'"$SCRIPT"'" test --lang "'"${{ matrix.langs }}"'" --version "'"${{ github.event.inputs.RELEASE_TAG }}"'" --strict
+            python3 test/runners/e2e.py --mode in-process --no-build --lang "'"${{ matrix.langs }}"'" --strict
           '
 
   # ------------------------------------------------------------------
@@ -294,12 +304,15 @@ jobs:
           - os: ubuntu-latest
             platform: linux-x64
             lib_rel: lib/libkylinkeystore.so
+            native_lang: cpp
           - os: macos-latest
             platform: darwin-arm64
             lib_rel: lib/libkylinkeystore.dylib
+            native_lang: node
           - os: windows-latest
             platform: windows-x64
             lib_rel: lib/kylinkeystore.dll
+            native_lang: java
     steps:
       - uses: actions/checkout@v4
         with:
@@ -307,6 +320,32 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.x'
+      # Plan R12: each platform adds ONE native-language packaged-slice case —
+      # JNA on Windows, Node on macOS, C++ on Linux — so the packaged library is
+      # loaded through a real binding on every runner, not only through Python.
+      - uses: actions/setup-node@v4
+        if: matrix.native_lang == 'node'
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        if: matrix.native_lang == 'java'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Provision the JNA + gson jars (java packaged-slice case)
+        if: matrix.native_lang == 'java'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="${RUNNER_TEMP}/kk-e2e-jars"
+          mkdir -p "$dir"
+          while read -r url; do
+            curl -fsSL --retry 3 -o "$dir/$(basename "$url")" "$url"
+          done <<'EOF'
+          https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.13.0/jna-5.13.0.jar
+          https://repo1.maven.org/maven2/com/google/code/gson/gson/2.10.1/gson-2.10.1.jar
+          EOF
+          echo "KYLINKEYSTORE_EXTRA_JARS=$(ls "$dir"/*.jar | paste -sd: -)" >> "$GITHUB_ENV"
       - name: Download packaged core slice
         uses: actions/download-artifact@v4
         with:
@@ -342,10 +381,10 @@ jobs:
             sudo apt-get install -y -qq gnome-keyring dbus-x11 >/dev/null
             dbus-run-session -- bash -c '
               eval "$(echo -n "" | gnome-keyring-daemon --unlock --replace --components=secrets)"
-              KYLINKEYSTORE_LIB="'"$lib"'" python3 test/runners/conformance.py --no-build --lang python
+              KYLINKEYSTORE_LIB="'"$lib"'" python3 test/runners/conformance.py --no-build --lang "python,${{ matrix.native_lang }}"
             '
           else
-            KYLINKEYSTORE_LIB="$lib" python3 test/runners/conformance.py --no-build --lang python
+            KYLINKEYSTORE_LIB="$lib" python3 test/runners/conformance.py --no-build --lang "python,${{ matrix.native_lang }}"
           fi
 
   # ------------------------------------------------------------------
