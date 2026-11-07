@@ -18,13 +18,20 @@ if [[ ! -f "$slice/lib/libkylinkeystore.a" ]]; then
   exit 1
 fi
 
+# project.yml links the xcframework (its simulator slice is required for an
+# `-sdk iphonesimulator` build), so an archive-only slice cannot produce a
+# buildable project — fail here instead of at a late "build input not found".
+if [[ ! -d "$slice/lib/KylinKeystore.xcframework" ]]; then
+  echo "missing $slice/lib/KylinKeystore.xcframework (needed by project.yml)" >&2
+  echo "rebuild on macOS with Xcode so both simulator slices are produced" >&2
+  exit 1
+fi
+
 rm -rf "$here/vendor"
 mkdir -p "$here/vendor/lib" "$here/vendor/include"
 cp "$slice/lib/libkylinkeystore.a" "$here/vendor/lib/"
 cp "$slice/include/kylinkeystore.h" "$here/vendor/include/"
-if [[ -d "$slice/lib/KylinKeystore.xcframework" ]]; then
-  cp -R "$slice/lib/KylinKeystore.xcframework" "$here/vendor/lib/"
-fi
+cp -R "$slice/lib/KylinKeystore.xcframework" "$here/vendor/lib/"
 
 if command -v xcodegen >/dev/null 2>&1; then
   xcodegen generate --spec "$here/project.yml"
