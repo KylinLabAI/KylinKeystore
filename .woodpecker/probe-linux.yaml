@@ -7,15 +7,18 @@ steps:
     image: bash
     commands:
       - |
-        for t in dbus-run-session pass go cargo node npm python3 gcc tar curl git sudo apt-get; do
-          if command -v "$t" >/dev/null 2>&1; then echo "TOOL $t=$(command -v "$t")"; else echo "TOOL $t=MISSING"; fi
+        echo "--- go provisioning test ---"
+        if command -v go >/dev/null 2>&1; then
+          echo "GO already present: $(command -v go) $(go version)"
+        else
+          apt-get install -y -qq --no-install-recommends golang-go
+          go version
+        fi
+        echo "--- network ---"
+        curl -sS -m 15 -o /dev/null -w 'go.dev HTTP %{http_code}\n' https://go.dev/dl/ || echo "go.dev unreachable"
+        echo "--- minimal PATH for E2E-17 ---"
+        MINBIN="$(mktemp -d)"
+        for tool in python3 dbus-run-session dbus-daemon; do
+          ln -s "$(command -v "$tool")" "$MINBIN/$tool"
         done
-        echo "HOME=$HOME"
-        echo "USER=$(id -un)"
-        uname -a
-        cat /etc/os-release 2>/dev/null | head -2
-        echo "--- go provisioning probe ---"
-        apt-cache policy golang-go 2>/dev/null | head -4
-        ls -ld /usr/local/go /opt/go /snap/go 2>/dev/null
-        curl -sS -m 15 -o /dev/null -w 'go.dev HTTP %{http_code}\n' https://go.dev/dl/ || true
-        curl -sS -m 15 -o /dev/null -w 'proxy.golang.org HTTP %{http_code}\n' https://proxy.golang.org/ || true
+        PATH="$MINBIN" python3 -c "import shutil; print('pass visible:', shutil.which('pass')); print('dbus visible:', shutil.which('dbus-run-session'))"
