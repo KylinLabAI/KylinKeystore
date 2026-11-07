@@ -335,7 +335,7 @@ jobs:
       # Thin caller (Rule 0): the shared in-repo script owns the KylinArtifacts
       # publish and attaches release-type itself — the caller NEVER passes it
       # (Engine §4.4 / PackageConfig §8). The U-4 gate inside `publish` fails the
-      # job loudly if the converged build/dist/ does not hold exactly the 13
+      # job loudly if the converged build/dist/ does not hold exactly the 15
       # declared slots BEFORE any store call.
       - name: Publish every asset to KylinArtifacts (script-owned)
         run: |
