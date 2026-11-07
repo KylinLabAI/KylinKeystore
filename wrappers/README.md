@@ -18,6 +18,7 @@ Every wrapper shares the same stable error codes:
 | `go` | ✅ | No cgo on Windows (`syscall.NewLazyDLL`); `dlopen`/`dlsym` via cgo on Unix, with pure-Go macOS/Linux keystore backends when the cgo loader is unavailable (`CGO_ENABLED=0`). |
 | `python` | ✅ | `ctypes`, stdlib only; `unittest` suite (12 tests). |
 | `node` | ✅ | Raw N-API C addon, **zero npm deps**; `node:test` suite (11 tests). |
+| `js-lite` | ✅ | Web (WASM) binding: the core compiled to `wasm32-unknown-unknown` + host imports; `node:test` suite (16 tests) + the shared conformance fixture. See [`js-lite/README.md`](js-lite/README.md). |
 | `java` | ✅ | JNA (+ gson in the runner); plain-`main` test harness. |
 | `cpp` | ✅ | Header-only `kylinkeystore.hpp`, runtime `LoadLibrary`/`dlopen`; `test/test.cpp`. |
 | `swift` | ⚠️ | Sources + runner + XCTest delivered; runner is registered in the conformance matrix (build-then-run, so SwiftPM's log never pollutes the JSON-lines pipe); `swift build`/`swift test`/conformance still **deferred** (no `swiftc` on this host); Windows loader fail-closed — see [`swift/README.md`](swift/README.md). |
@@ -103,6 +104,28 @@ A raw N-API **C** addon with **zero npm dependencies** — `npm run build`
 compiles it with the npm-bundled node-gyp, no install step. The addon doubles
 the `get()` buffer in C (1 KiB → 16 MiB) and wipes it before free; `Secret`
 renders `****` through `toString` / `toJSON` / `util.inspect`.
+
+## Web (`js-lite`)
+
+```js
+const { createKylinKeystore } = require('./wrappers/js-lite');
+
+// The Web has no OS keystore, so the host owns storage. The repo's conformance
+// runner adapts the native addon into that shape (`js-lite/tool/conformance-runner.js`);
+// a browser supplies its own store. A host.get result must be a string or null.
+const ks = createKylinKeystore({ host });
+ks.set('appid.secretid', secret);
+const stored = ks.get('appid.secretid'); // null when absent
+const signingKey = stored.expose();      // the only reader
+```
+
+The Rust core is compiled to `wasm32-unknown-unknown` and ships inside the
+`jslite-any` package, so every storage rule (guards, error codes, redaction,
+buffer doubling, "delete missing is not an error") stays in `core/`. js-lite
+adds marshalling only: it places arguments in linear memory
+(`kylinkeystore_wasm_alloc` / `_free`), calls the same C ABI, and forwards the
+five host imports. Full interface and design rationale:
+[`js-lite/README.md`](js-lite/README.md).
 
 ## Java
 
@@ -235,10 +258,11 @@ cd wrappers/go && go test ./...                 # Go wrapper tests
 python -m unittest discover -s wrappers/python  # Python wrapper tests
 cd wrappers/dart && dart test                   # Dart wrapper tests
 cd wrappers/node && npm run build && npm test   # Node addon build + tests
+cd wrappers/js-lite && npm test                 # Web binding tests (set KYLINKEYSTORE_WASM)
 
 # Cross-language gate: builds the core, then drives every registered runner.
 python test/runners/conformance.py --lang rust --lang go --lang python \
-    --lang dart --lang cpp --lang java --lang kotlin --lang node --lang swift
+    --lang dart --lang cpp --lang java --lang kotlin --lang node --lang js-lite --lang swift
 ```
 
 The C++ / Java / Kotlin unit harnesses are plain-`main` programs on purpose —

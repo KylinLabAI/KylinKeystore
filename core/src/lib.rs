@@ -19,6 +19,8 @@ mod error;
 #[cfg(any(target_os = "linux", all(test, unix)))]
 mod pass;
 mod secret;
+#[cfg(any(target_arch = "wasm32", test))]
+mod wasm_host;
 
 pub mod ffi;
 
@@ -36,6 +38,24 @@ pub const SERVICE: &str = "kylinkeystore";
 use backend::Backend;
 use error::map_keyring_err;
 
+/// Trace clock start. `Instant::now()` has no implementation on
+/// `wasm32-unknown-unknown` (it traps), and the elapsed duration is diagnostic
+/// only — it never reaches a return value — so the wasm build traces `0 ms`
+/// instead of failing an otherwise healthy operation.
+#[cfg(not(target_arch = "wasm32"))]
+fn trace_start() -> Option<std::time::Instant> {
+    Some(std::time::Instant::now())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn trace_start() -> Option<std::time::Instant> {
+    None
+}
+
+fn trace_elapsed_ms(started: Option<std::time::Instant>) -> u64 {
+    started.map_or(0, |start| start.elapsed().as_millis() as u64)
+}
+
 fn keyring_set(name: &str, value: &str) -> Result<(), SecretError> {
     keyring::Entry::new(SERVICE, name)
         .map_err(|e| map_keyring_err(name, e))
@@ -48,16 +68,18 @@ fn keyring_set(name: &str, value: &str) -> Result<(), SecretError> {
 
 /// Store (or overwrite) `value` under `name`.
 pub fn set(name: &str, value: &str) -> Result<(), SecretError> {
-    let started = std::time::Instant::now();
+    let started = trace_start();
     tracing::debug!(target: "kylinkeystore", op = "set", secret_name = name, "enter");
     let result = match backend::current() {
         Backend::Keyring => keyring_set(name, value),
+        #[cfg(target_arch = "wasm32")]
+        Backend::Host => wasm_host::set(name, value),
         #[cfg(any(target_os = "linux", all(test, unix)))]
         Backend::Pass => pass::set(name, value),
     };
     tracing::debug!(
         target: "kylinkeystore", op = "set", secret_name = name,
-        ok = result.is_ok(), duration_ms = started.elapsed().as_millis() as u64,
+        ok = result.is_ok(), duration_ms = trace_elapsed_ms(started),
         "exit"
     );
     result
@@ -75,17 +97,19 @@ fn keyring_get(name: &str) -> Result<Option<RedactedSecret>, SecretError> {
 
 /// Read the secret stored under `name`. `Ok(None)` means "no such entry".
 pub fn get(name: &str) -> Result<Option<RedactedSecret>, SecretError> {
-    let started = std::time::Instant::now();
+    let started = trace_start();
     tracing::debug!(target: "kylinkeystore", op = "get", secret_name = name, "enter");
     let result = match backend::current() {
         Backend::Keyring => keyring_get(name),
+        #[cfg(target_arch = "wasm32")]
+        Backend::Host => wasm_host::get(name),
         #[cfg(any(target_os = "linux", all(test, unix)))]
         Backend::Pass => pass::get(name).map(|value| value.map(RedactedSecret::new)),
     };
     tracing::debug!(
         target: "kylinkeystore", op = "get", secret_name = name,
         ok = result.is_ok(), found = matches!(result, Ok(Some(_))),
-        duration_ms = started.elapsed().as_millis() as u64,
+        duration_ms = trace_elapsed_ms(started),
         "exit"
     );
     result
@@ -103,16 +127,18 @@ fn keyring_delete(name: &str) -> Result<(), SecretError> {
 
 /// Delete the secret stored under `name`. A missing entry is not an error.
 pub fn delete(name: &str) -> Result<(), SecretError> {
-    let started = std::time::Instant::now();
+    let started = trace_start();
     tracing::debug!(target: "kylinkeystore", op = "delete", secret_name = name, "enter");
     let result = match backend::current() {
         Backend::Keyring => keyring_delete(name),
+        #[cfg(target_arch = "wasm32")]
+        Backend::Host => wasm_host::delete(name),
         #[cfg(any(target_os = "linux", all(test, unix)))]
         Backend::Pass => pass::delete(name),
     };
     tracing::debug!(
         target: "kylinkeystore", op = "delete", secret_name = name,
-        ok = result.is_ok(), duration_ms = started.elapsed().as_millis() as u64,
+        ok = result.is_ok(), duration_ms = trace_elapsed_ms(started),
         "exit"
     );
     result
@@ -133,24 +159,38 @@ fn keyring_exists(name: &str) -> Result<bool, SecretError> {
 
 /// Whether `name` exists in the keystore.
 pub fn exists(name: &str) -> Result<bool, SecretError> {
-    let started = std::time::Instant::now();
+    let started = trace_start();
     tracing::debug!(target: "kylinkeystore", op = "exists", secret_name = name, "enter");
     let result = match backend::current() {
         Backend::Keyring => keyring_exists(name),
+        #[cfg(target_arch = "wasm32")]
+        Backend::Host => wasm_host::exists(name),
         #[cfg(any(target_os = "linux", all(test, unix)))]
         Backend::Pass => pass::exists(name),
     };
     tracing::debug!(
         target: "kylinkeystore", op = "exists", secret_name = name,
-        ok = result.is_ok(), duration_ms = started.elapsed().as_millis() as u64,
+        ok = result.is_ok(), duration_ms = trace_elapsed_ms(started),
         "exit"
     );
     result
 }
 
 /// The backend identifier, e.g. `"os-keystore"`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn backend_name() -> &'static str {
     BACKEND_NAME
+}
+
+/// The backend identifier the embedding host reports.
+///
+/// A Web target has no OS keystore, so only the host can name its store; the
+/// value is resolved once and kept for the module's lifetime.
+#[cfg(target_arch = "wasm32")]
+pub fn backend_name() -> &'static str {
+    use std::sync::OnceLock;
+    static NAME: OnceLock<String> = OnceLock::new();
+    NAME.get_or_init(wasm_host::backend_name).as_str()
 }
 
 #[cfg(test)]

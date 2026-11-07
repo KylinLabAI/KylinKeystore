@@ -35,7 +35,7 @@ No `fail()` placeholder, no dead subcommand.
 
 ### Languages (`--lang`)
 
-Full value set: `rust cpp python go swift dart node java kotlin`.
+Full value set: `rust cpp python go swift dart node js-lite java kotlin`.
 
 | `--lang` | `build` produces | `test` runs | Asset token |
 |---|---|---|---|
@@ -46,6 +46,7 @@ Full value set: `rust cpp python go swift dart node java kotlin`.
 | `swift` | `swift-any` wrapper | `swift build` + `swift test` + conformance | `swift` |
 | `dart` | `dart-any` wrapper | `dart pub get` + `dart test` + conformance | `dart` |
 | `node` | `js-any` wrapper (plain-JS npm package) | `npm run build` + `npm test` + conformance | `js` |
+| `js-lite` | `jslite-any` wrapper (JS sources **+ the compiled wasm core module**) | builds the wasm module, `npm run build` in `wrappers/node` (the conformance host adapter), `npm test` in `wrappers/js-lite`, conformance | `jslite` |
 | `java` | `java-any` wrapper | conformance only | `java` |
 | `kotlin` | `kotlin-any` wrapper | conformance only | `kotlin` |
 
@@ -84,10 +85,13 @@ These are the repo-specific decisions a reader of `build.py` should not have to 
 - **Wrapper staging is `--platform any` only.** A `-any` wrapper is platform-independent by definition
   (PackageConfig §4), so compiling and archiving it once per platform matrix row would produce N
   byte-identical assets. `build --platform <os>-<arch>` prints `skip [<lang>]` for each wrapper and
-  stages only the core slice; the `any` row stages all eight wrappers on one runner.
-- **`--platform any` skips the toolchain gate.** ScriptContract §3.4 is about a *missing compiler*,
-  and the `any` row compiles nothing, so `select_langs()` is called with `probe=False` there (the
-  toolchain check does not run at all; `--strict` semantics are otherwise untouched).
+  stages only the core slice; the `any` row stages all nine wrappers on one runner.
+- **`--platform any` skips the toolchain gate for all wrappers except `js-lite`.** ScriptContract
+  §3.4 is about a *missing compiler*, and a `-any` stage copies sources only — except `js-lite`,
+  which compiles the core to `wasm32-unknown-unknown` and therefore genuinely needs
+  `cargo` + `rustup target add wasm32-unknown-unknown` on the staging host. `select_langs()` is
+  called with `probe=False` there but `probe_langs=("js-lite",)`, so a missing cargo is reported
+  as `skip [js-lite]` (or fatal under `--strict`) instead of surfacing as a raw cargo error.
 - **The core target triple is always pinned** via `CORE_TRIPLES` (`--target <triple>`), never inferred
   from the host (ScriptContract §6.2). `CARGO_TARGET_DIR` points at
   `build/<p>/<c>/obj/cargo`, so cargo never writes a second `target/` root into the source tree.
@@ -98,9 +102,11 @@ These are the repo-specific decisions a reader of `build.py` should not have to 
 - **The local direct-connect hint points at the staged slice.** After a build the script prints
   `KYLINKEYSTORE_LIB=build/<p>/<c>/stage/core/lib` — the directory holding the built shared
   library (plus its static sibling) that every wrapper and conformance runner can load directly.
-- **`linux-arm64` / mobile / wasm are not producible.** This repo has no mobile, ohos or wasm
-  wrapper, so `resolve_platform()` rejects those slugs at *argument* time with a one-line reason
-  (`PRODUCIBLE_PLATFORMS`) instead of dying mid-build on a missing toolchain.
+- **`linux-arm64` / mobile / ohos are not producible.** This repo has no mobile or ohos wrapper, so
+  `resolve_platform()` rejects those slugs at *argument* time with a one-line reason
+  (`PRODUCIBLE_PLATFORMS`) instead of dying mid-build on a missing toolchain. `wasm32` follows the
+  same rule: it is an internal build-time Rust target for the js-lite package
+  (`build_wasm_core` + `WASM_TRIPLE`), never a `--platform` slug and never a slot (Engine §3).
 - **`PACKAGE_SOURCES = ("pkg",)`** — the core slice and every wrapper are already wrapped into
   version-stamped tarballs in `pkg/`, so `package` must not re-collect the intermediate `.dylib` /
   `.so` / `.a` sitting in `bin`/`lib`.
@@ -111,12 +117,21 @@ These are the repo-specific decisions a reader of `build.py` should not have to 
 - **A local `publish` needs a converged `build/dist/`.** `_assert_release_completeness` (U-4) fails on
   any missing `EXPECTED_RELEASE_SLOTS` entry **regardless of `--strict`**, because a partial release
   would ship an SDK without a platform or a binding. So `publish` on one machine only succeeds after
-  the four core slices and eight wrappers have been gathered into `build/dist/` — which is what the CI
+  the four core slices and nine wrappers have been gathered into `build/dist/` — which is what the CI
   convergence step does. The gate is why the accidental-partial-release class of defect cannot happen
   silently.
-- **`EXPECTED_RELEASE_SLOTS` = 12** (4 core slices + 8 thin wrappers): `darwin-x64`, `darwin-arm64`,
+- **`EXPECTED_RELEASE_SLOTS` = 13** (4 core slices + 9 thin wrappers): `darwin-x64`, `darwin-arm64`,
   `linux-x64`, `windows-x64`, `cplusplus-any`, `python-any`, `go-any`, `swift-any`, `dart-any`,
-  `js-any`, `java-any`, `kotlin-any`.
+  `js-any`, `jslite-any`, `java-any`, `kotlin-any`.
+- **`js-lite` is the one wrapper whose package carries a compiled artifact.** A browser cannot load a
+  native addon, so `stage_wrapper_any` compiles `core/` for `wasm32-unknown-unknown`
+  (`build_wasm_core`) and copies the module into the staging package as `<product>.wasm`. This is still
+  thin glue: the module *is* the core, not a copy of a per-platform library, so `_assert_thin` (whose
+  core-extension list excludes `.wasm`) passes. The wasm triple is build-time only — `asset_name`
+  refuses `BUILD_STAGE_ONLY`, so no slot ever says `wasm32`.
+- **`test --lang js-lite` builds both halves.** Its unit suite needs only the wasm module and an
+  in-memory host; its conformance runner binds the host imports to the native Node addon, so the
+  script builds that addon too and exports `KYLINKEYSTORE_WASM` for the orchestrator.
 - **External `<AppName>-SDK` release repo + Gitee mirror are omitted.** No `config.yaml` declares
   `github-release` / `gitee-release` channels for this app, and the current pipeline is
   KylinArtifacts-only, so the workflows publish to the store only.

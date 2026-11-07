@@ -4,12 +4,13 @@
 # to the in-repo build script `scripts/build.py` — the YAML never inlines a
 # language build command (Engine §4.1 / ScriptContract §6.1).
 #
-# SDK shape (B.4b two-layer model): 12 release slots =
+# SDK shape (B.4b two-layer model): 13 release slots =
 #   - 4 native core slices (darwin-x64, darwin-arm64, linux-x64, windows-x64),
 #     built by the `--lang rust` rows (the core is the only compiled layer);
-#   - 8 compiler-free `<language>-any` wrappers (cplusplus, python, go, swift,
-#     dart, js, java, kotlin), staged on ONE `platform: any` row — staging
-#     copies sources + the C header, so it needs no language toolchain.
+#   - 9 compiler-free `<language>-any` wrappers (cplusplus, python, go, swift,
+#     dart, js, jslite, java, kotlin), staged on ONE `platform: any` row.
+#     Staging copies sources + the C header; js-lite additionally compiles the
+#     core to `wasm32-unknown-unknown`, so that row needs Rust + the wasm target.
 #
 # Tag separation (critical):
 #   - dispatched vX.Y.Z-rcN tag (pre-release) -> test packages + publish to
@@ -68,7 +69,7 @@ jobs:
         # its coverage comes from `swift test`, driven by the script itself).
         include:
           - os: ubuntu-latest
-            langs: rust,go,python,node,java,kotlin
+            langs: rust,go,python,node,js-lite,java,kotlin
           - os: macos-latest
             langs: rust,go,python,node,dart,swift,cpp
           - os: windows-latest
@@ -84,6 +85,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      # js-lite's conformance example loads the core compiled to wasm32, so the
+      # Rust toolchain needs that target (the default ships only the host target).
+      - name: Add wasm32 Rust target (js-lite)
+        if: contains(matrix.langs, 'js-lite')
+        run: rustup target add wasm32-unknown-unknown
       # Provision ONLY the toolchains each row's `langs` needs — under `--strict`
       # a binding whose toolchain is missing is FATAL, not a skip. Add/remove
       # actions (and `langs` values) together.
@@ -167,8 +173,8 @@ jobs:
       # The matrix carries ONLY `<platform>` — arch→toolchain mapping lives in
       # the script (Engine §4.2). Never let the host arch decide what is built.
       # Rows 1-4 build the native core slices (`--lang rust`); row 5 stages all
-      # 8 compiler-free `-any` wrappers (no toolchain needed — that is the point
-      # of the thin-wrapper layer).
+      # 9 `-any` wrappers. Eight of them need no toolchain; js-lite compiles the
+      # core to wasm32, so that row installs Rust + the wasm target.
       matrix:
         include:
           - os: ubuntu-latest
@@ -185,7 +191,7 @@ jobs:
             langs: rust
           - os: ubuntu-latest
             platform: any
-            langs: cpp,go,python,swift,dart,node,java,kotlin
+            langs: cpp,go,python,swift,dart,node,js-lite,java,kotlin
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -195,13 +201,16 @@ jobs:
         with:
           python-version: '3.x'
       - uses: dtolnay/rust-toolchain@stable
-        if: matrix.langs == 'rust'
+        if: contains(matrix.langs, 'rust') || contains(matrix.langs, 'js-lite')
       # Cross-target std: `macos-latest` is arm64-only, so the `darwin-x64` row
       # cross-builds and needs the x64 std — the default toolchain ships only the
       # host target, and `cargo build --target <t>` fails without it.
       - name: Add cross Rust target (macOS rows)
         if: runner.os == 'macOS'
         run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      - name: Add wasm32 Rust target (js-lite stage)
+        if: contains(matrix.langs, 'js-lite')
+        run: rustup target add wasm32-unknown-unknown
       - name: Restore build cache
         uses: actions/cache@v4
         with:
@@ -342,7 +351,7 @@ jobs:
   # ------------------------------------------------------------------
   # Publish — ONE convergence point: every build row uploads build/dist/* and
   # this job merges them back into build/dist/, so the U-4 completeness gate
-  # inside `publish` sees exactly the 12 declared slots before any store call.
+  # inside `publish` sees exactly the 13 declared slots before any store call.
   # ------------------------------------------------------------------
   publish-test-package:
     name: Publish internal test packages (KylinArtifacts)
@@ -400,7 +409,7 @@ jobs:
       # caller NEVER passes it (Engine §4.4 / PackageConfig §8). The `-rcN`
       # version suffix IS the non-official selector. The U-4 gate inside
       # `publish` fails the job loudly if the converged build/dist/ does not
-      # hold exactly the 12 declared slots. Idempotent: re-dispatching the same
+      # hold exactly the 13 declared slots. Idempotent: re-dispatching the same
       # pre-release tag re-publishes (the publisher replaces the slot).
       - name: Publish to KylinArtifacts (internal QA channel)
         run: |
