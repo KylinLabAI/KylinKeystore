@@ -203,10 +203,12 @@ STATIC_ONLY_SLICES = ("ios-arm64",)
 
 # A wrapper stage copies the wrapper's own tree, dropping only local toolchain
 # caches. `.gitkeep` placeholders are bookkeeping, never package content.
+# `Frameworks` is the iOS build-time staging slot for the static slice
+# (podspec `vendored_libraries`); it must never ship inside a thin wrapper.
 WRAPPER_IGNORE = (
     ".git", ".gitkeep", "build", "node_modules", ".dart_tool", "__pycache__",
     "target", ".gradle", ".swiftpm", ".build", "dist", ".venv", "*.pyc",
-    ".DS_Store",
+    ".DS_Store", "Frameworks",
 )
 
 

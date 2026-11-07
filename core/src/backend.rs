@@ -91,7 +91,10 @@ fn resolve() -> Backend {
 /// Fixed precedence: Secret Service when it is reachable, otherwise `pass`.
 /// Neither available keeps the keyring path so calls still fail with
 /// `BackendUnavailable`, preserving the existing error contract.
-#[cfg(any(target_os = "linux", all(test, unix)))]
+#[cfg(any(
+    target_os = "linux",
+    all(test, unix, not(target_os = "ios"), not(target_os = "android"))
+))]
 pub(crate) fn choose(secret_service: bool, pass: bool) -> Backend {
     if secret_service {
         Backend::Keyring
@@ -120,7 +123,7 @@ fn secret_service_available() -> bool {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, unix, not(target_os = "ios"), not(target_os = "android")))]
 mod tests {
     use super::*;
 
