@@ -22,13 +22,24 @@ C ABI surface live in the `kylinkeystore` package.
   s.dependency 'Flutter'
   s.platform         = :ios, '15.0'
 
-  # The iOS slice is a static library; Dart FFI has no ObjC symbol referencing
-  # it, so `-force_load` keeps every object in the link.
-  s.vendored_libraries = 'Frameworks/libkylinkeystore.a'
+  # The iOS slice is a static xcframework (device + simulator); Dart FFI has no
+  # symbol reference at link time, so the archive is force-loaded into the app.
+  s.vendored_frameworks = 'Frameworks/KylinKeystore.xcframework'
   s.pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',
     'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'i386',
-    'OTHER_LDFLAGS' => '-force_load "${PODS_TARGET_SRCROOT}/Frameworks/libkylinkeystore.a" -framework Security -framework CoreFoundation'
+  }
+  # `pod_target_xcconfig` does not reach the app's link step for a vendored
+  # static library, so the force-load flag belongs to the user target. The
+  # original slice is referenced (not CocoaPods' copy step) so Xcode sees the
+  # file during build planning; Flutter stages plugins under `.symlinks/`.
+  s.user_target_xcconfig = {
+    'OTHER_LDFLAGS[sdk=iphonesimulator*]' => '$(inherited) -Wl,-export_dynamic ' \
+      '-force_load "$(SRCROOT)/.symlinks/plugins/kylinkeystore_flutter/ios/Frameworks/KylinKeystore.xcframework/ios-arm64_x86_64-simulator/libkylinkeystore.a" ' \
+      '-framework Security -framework CoreFoundation',
+    'OTHER_LDFLAGS[sdk=iphoneos*]' => '$(inherited) -Wl,-export_dynamic ' \
+      '-force_load "$(SRCROOT)/.symlinks/plugins/kylinkeystore_flutter/ios/Frameworks/KylinKeystore.xcframework/ios-arm64/libkylinkeystore.a" ' \
+      '-framework Security -framework CoreFoundation',
   }
   s.swift_version = '5.0'
 end
