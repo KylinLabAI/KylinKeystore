@@ -4,13 +4,16 @@
 # to the in-repo build script `scripts/build.py` — the YAML never inlines a
 # language build command (Engine §4.1 / ScriptContract §6.1).
 #
-# SDK shape (B.4b two-layer model): 13 release slots =
+# SDK shape (B.4b two-layer model): 15 release slots =
 #   - 4 native core slices (darwin-x64, darwin-arm64, linux-x64, windows-x64),
 #     built by the `--lang rust` rows (the core is the only compiled layer);
 #   - 9 compiler-free `<language>-any` wrappers (cplusplus, python, go, swift,
 #     dart, js, jslite, java, kotlin), staged on ONE `platform: any` row.
 #     Staging copies sources + the C header; js-lite additionally compiles the
 #     core to `wasm32-unknown-unknown`, so that row needs Rust + the wasm target.
+#   - 2 OHOS entries (`ohos-arm64` core + `arkts-ohos-arm64` wrapper), declared
+#     in `EXPECTED_RELEASE_SLOTS` but deferred from CI until an OHOS runner
+#     exists (plan R8). The publish gate requires all 15 (U-4).
 #
 # Tag separation (critical):
 #   - dispatched vX.Y.Z-rcN tag (pre-release) -> test packages + publish to
@@ -152,7 +155,7 @@ jobs:
       # language of this row against the row's core build, then adds the
       # interop matrix, masking, ABI and artifact cases. `--strict` makes an
       # undocumented skip a failure; the documented host deferrals (E2E-17
-      # outside Linux, E2E-21 while R5 is open) stay skips.
+      # outside Linux, E2E-21 on Windows/no-Go hosts) stay skips.
       - name: Cross-language E2E harness (plan §4)
         if: runner.os != 'Linux'
         shell: bash
@@ -540,7 +543,7 @@ jobs:
       # caller NEVER passes it (Engine §4.4 / PackageConfig §8). The `-rcN`
       # version suffix IS the non-official selector. The U-4 gate inside
       # `publish` fails the job loudly if the converged build/dist/ does not
-      # hold exactly the 13 declared slots. Idempotent: re-dispatching the same
+      # hold exactly the 15 declared slots. Idempotent: re-dispatching the same
       # pre-release tag re-publishes (the publisher replaces the slot).
       - name: Publish to KylinArtifacts (internal QA channel)
         run: |
