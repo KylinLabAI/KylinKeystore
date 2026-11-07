@@ -15,10 +15,13 @@
 # pinning and cross-compilation live in the script — never inlined here
 # (Engine §4.1 / ScriptContract §6.1).
 #
-# SDK shape (B.4b two-layer model): the build matrix is the SAME 5 rows as ci.yml —
-# 4 native core slices (`--lang rust`) + one `platform: any` row staging all 9
-# compiler-free `-any` wrappers (js-lite compiles the core to wasm32, so staging
-# that one needs Rust + the wasm target; the other eight need no language toolchain).
+# SDK shape (B.4b two-layer model): the build matrix is the SAME 7 rows as ci.yml —
+# 7 native core slices (`--lang rust`, including `ios-arm64` on macOS/Xcode and
+# `android-arm64` with the Android NDK — OD-1) + one `platform: any` row staging
+# all 9 compiler-free `-any` wrappers (js-lite compiles the core to wasm32, so
+# staging that one needs Rust + the wasm target; the other eight need no language
+# toolchain). swift/kotlin/dart are the three mobile wrappers; their mobile
+# packaging must ride inside those `-any` assets (publish gate).
 #
 # OHOS (plan §6 Phase 5 / R8) has NO row here: `ohos-arm64` + `arkts-ohos-arm64`
 # need the DevEco NDK and an OHOS-capable runner. The U-4 gate therefore fails
@@ -81,7 +84,7 @@ jobs:
           echo "     git push origin v0.1.0"
           echo "  3. Dispatch this workflow (Actions -> Run workflow) with RELEASE_TAG=v0.1.0"
 
-  # ─── Build the 15 declared release slots (2 OHOS slots deferred, R8) ──
+  # ─── Build the 17 declared release slots (2 OHOS slots deferred, R8) ──
   build:
     name: Build (${{ matrix.platform }})
     # Manual `workflow_dispatch` may select an `-rcN` tag; a pre-release must NEVER
@@ -89,9 +92,10 @@ jobs:
     if: startsWith(github.event.inputs.RELEASE_TAG, 'v') && !contains(github.event.inputs.RELEASE_TAG, '-rc')
     strategy:
       fail-fast: false
-      # Same 5-row matrix as ci.yml: rows 1-4 build the native core slices
-      # (`--lang rust`), row 5 stages all 9 `-any` wrappers (js-lite compiles
-      # the core to wasm32, so that row needs Rust + the wasm target).
+      # Same 7-row matrix as ci.yml: rows 1-6 build the native core slices
+      # (`--lang rust`, including the OD-1 `ios-arm64` and `android-arm64`),
+      # row 7 stages all 9 `-any` wrappers (js-lite compiles the core to wasm32,
+      # so that row needs Rust + the wasm target).
       # The matrix carries ONLY `<platform>` — arch→toolchain mapping lives in
       # the script (Engine §4.2). Never let the host arch decide what is built.
       matrix:
@@ -107,6 +111,15 @@ jobs:
             langs: rust
           - os: windows-latest
             platform: windows-x64
+            langs: rust
+          # OD-1 mobile core slices: iOS is a device cross target on macOS
+          # (Xcode ships the iPhoneOS SDK), Android is an NDK cross target on
+          # Linux (the hosted image preinstalls the SDK + NDK).
+          - os: macos-latest
+            platform: ios-arm64
+            langs: rust
+          - os: ubuntu-latest
+            platform: android-arm64
             langs: rust
           - os: ubuntu-latest
             platform: any
@@ -132,6 +145,14 @@ jobs:
       - name: Add wasm32 Rust target (js-lite stage)
         if: contains(matrix.langs, 'js-lite')
         run: rustup target add wasm32-unknown-unknown
+      - name: Add mobile Rust targets (OD-1 core slices)
+        if: matrix.platform == 'ios-arm64' || matrix.platform == 'android-arm64'
+        run: |
+          if [ "${{ matrix.platform }}" = "ios-arm64" ]; then
+            rustup target add aarch64-apple-ios
+          else
+            rustup target add aarch64-linux-android
+          fi
 
       - name: Restore build cache
         uses: actions/cache@v4
@@ -335,7 +356,7 @@ jobs:
       # Thin caller (Rule 0): the shared in-repo script owns the KylinArtifacts
       # publish and attaches release-type itself — the caller NEVER passes it
       # (Engine §4.4 / PackageConfig §8). The U-4 gate inside `publish` fails the
-      # job loudly if the converged build/dist/ does not hold exactly the 15
+      # job loudly if the converged build/dist/ does not hold exactly the 17
       # declared slots BEFORE any store call.
       - name: Publish every asset to KylinArtifacts (script-owned)
         run: |

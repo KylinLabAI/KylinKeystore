@@ -78,8 +78,14 @@ def resolve_kyart(explicit_dir):
     return cli if cli.is_file() else None
 
 
-def ensure_manifest(repo_root, product, version):
-    """Write/merge the DIRECT dependency into kylinartifacts.json."""
+def ensure_manifest(repo_root, product, version, platform):
+    """Write/merge the DIRECT dependency into kylinartifacts.json.
+
+    `platform` is the SLOT the consumer wants (kyart's per-dependency pull
+    policy). It must be written explicitly for a mobile consumer: kyart's
+    default `auto` resolves the HOST (`darwin-arm64` on a Mac building for iOS),
+    which is the wrong slice for an iOS/Android app.
+    """
     path = repo_root / "kylinartifacts.json"
     data = {"schema_version": MANIFEST_SCHEMA_VERSION, "dependencies": []}
     if path.is_file():
@@ -98,10 +104,19 @@ def ensure_manifest(repo_root, product, version):
             # languages). Leave it COMPLETELY alone -- this script must never
             # re-declare it, or a stale pin here silently overrides the repo and
             # breaks the build once that release is gone.
+            if platform != "auto" and d.get("platform", "auto") != platform:
+                # Fail instead of warning: continuing would install the committed
+                # slice, which is precisely the WRONG artifact for a mobile
+                # consumer who asked for `ios-arm64` / `android-arm64`.
+                raise SystemExit(
+                    "[pull-kylinkeystore] ERROR: %s already declares platform=%r; "
+                    "refusing to install the requested %r slice. Edit the committed "
+                    "declaration by hand." % (path, d.get("platform", "auto"), platform))
             return
     # Not declared yet: add it WITHOUT a version, so kyart resolves the latest
     # published release instead of a stale hardcoded pin.
-    data["dependencies"].append({"product": product})
+    dep = {"product": product, "platform": platform}
+    data["dependencies"].append(dep)
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n",
                     encoding="utf-8")
     log("declared %s@%s in %s" % (product, version, path))
@@ -117,6 +132,10 @@ def main():
     ap.add_argument("--product", default=PRODUCT)
     ap.add_argument("--version", default=VERSION)
     ap.add_argument("--kylinartifacts-dir")
+    ap.add_argument("--platform", default="auto",
+                    help="target SLOT (ios-arm64 / android-arm64 / any / host "
+                         "os-arch). `auto` (default) resolves the host; mobile "
+                         "consumers MUST pin the mobile slice explicitly.")
     ap.add_argument("--frozen", action="store_true",
                     help="CI: run `kyart install --frozen` (strict, lock-pinned)")
     args = ap.parse_args()
@@ -128,7 +147,7 @@ def main():
             "KYLINARTIFACTS_DIR, or KYLIN_OPC_DIR; git is required to auto-provision.")
         return 2
 
-    ensure_manifest(repo_root, args.product, args.version)
+    ensure_manifest(repo_root, args.product, args.version, args.platform)
 
     if args.frozen:
         cmd = [sys.executable, str(kyart), "install", "--frozen"]
