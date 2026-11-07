@@ -13,14 +13,11 @@
 //     working directory or the executable's directory (in-repo development).
 //  4. The bare library name, left to the OS loader search path.
 //
-// When the C ABI cannot be loaded — a CGO_ENABLED=0 build, whose cgo loader is
-// not compiled at all, or a cgo build without the shared library — macOS and
-// Linux fall back to a pure-Go backend over the same OS keystore: the login
-// keychain through /usr/bin/security, and the Secret Service over D-Bus (a
-// provider such as gnome-keyring is required; without one calls report
-// backend_unavailable). Both use the core's service name and the caller's
-// name, so the two paths share entries. Other platforms need the library and
-// report backend_unavailable.
+// The package has no pure-Go fallback (R5 decision, wrappers/README.md). A
+// CGO_ENABLED=0 build, or a cgo build whose shared library cannot be loaded,
+// fails closed: every call reports backend_unavailable (operation "load") with
+// the resolver's message. Build with CGO_ENABLED=1 and point
+// KYLINKEYSTORE_LIB / KYLINKEYSTORE_DIR at the platform core slice.
 package kylinkeystore
 
 import (

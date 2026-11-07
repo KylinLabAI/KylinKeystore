@@ -169,7 +169,7 @@ python scripts/build.py build --platform ohos-arm64 --lang rust,arkts --strict -
 | macOS / Linux sample rows | this host is Windows x64; no macOS/Linux runner here | per-host build via `sample_runner.py accept-all` on those runners |
 | `sampleMacSwiftTest` | no `swiftc`/Swift toolchain on this host | `swift build` + `--self-test` + acceptance |
 | js-lite browser host | WASM has no OS keystore; host imports are required (R2) | a real browser host adapter (the Node-addon host is verified) |
-| Go wrong-lib on macOS/Linux | pure-Go fallback still loads (plan §7 R5, undecided) | exit `2` on a wrong `KYLINKEYSTORE_LIB` there; Windows is verified |
+| Go wrong-lib on macOS/Linux | R5 removed the pure-Go fallback, so the recipe now expects exit `2` everywhere; this host verifies only Windows | macOS/Linux CI rows run `sample_runner accept-all` (Windows alone cannot prove it) |
 
 Dart builds with `dart compile exe` (AOT), matching the catalog note; the
 runner falls back to a normal `dart pub get` when the offline cache is empty.

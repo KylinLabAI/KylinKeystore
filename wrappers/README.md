@@ -15,7 +15,7 @@ Every wrapper shares the same stable error codes:
 | Wrapper | Status | Notes |
 |---------|--------|-------|
 | `rust` | ✅ | Safe facade over the `kylinkeystore` core crate. |
-| `go` | ✅ | No cgo on Windows (`syscall.NewLazyDLL`); `dlopen`/`dlsym` via cgo on Unix, with pure-Go macOS/Linux keystore backends when the cgo loader is unavailable (`CGO_ENABLED=0`). |
+| `go` | ✅ | No cgo on Windows (`syscall.NewLazyDLL`); `dlopen`/`dlsym` via cgo on Unix; `CGO_ENABLED=0` fails closed with `backend_unavailable` (R5 — no pure-Go fallback). |
 | `python` | ✅ | `ctypes`, stdlib only; `unittest` suite (12 tests). |
 | `node` | ✅ | Raw N-API C addon, **zero npm deps**; `node:test` suite (11 tests). |
 | `js-lite` | ✅ | Web (WASM) binding: the core compiled to `wasm32-unknown-unknown` + host imports; `node:test` suite (16 tests) + the shared conformance fixture. See [`js-lite/README.md`](js-lite/README.md). |
@@ -61,23 +61,37 @@ if err == nil {
 `*Secret` renders as `****` through `String` / `GoString` and implements no
 serialization interface.
 
-With `CGO_ENABLED=0` — or with cgo enabled but no `libkylinkeystore.dylib` /
-`libkylinkeystore.so` — the package falls back to a pure-Go backend that talks
-to the same OS keystore the core uses: `/usr/bin/security` on macOS and the
-Secret Service (D-Bus) on Linux, which needs a provider such as gnome-keyring,
-KWallet or KeePassXC. On Linux, when no provider is reachable but `pass` is
-installed and its store is initialised (`~/.password-store/.gpg-id`, or
-`PASSWORD_STORE_DIR`), the backend falls back to `pass` — the store then needs a
-GPG key that can decrypt without an interactive prompt. With neither backend
-every call reports `backend_unavailable` (no plaintext fallback). The only new
-dependency, `github.com/godbus/dbus/v5`, is pure Go. Both backends address the core's
-service `kylinkeystore` with the secret's name as the account, so the cgo and
-pure-Go paths share entries. Two macOS facts follow from using the CLI: a
-secret is written with the value on the `security` command line (readable via
-`ps` for the lifetime of that short-lived process), and a keychain item is only
-readable by the app that created it, so a deployment that flips from the cgo
-path to the pure-Go path has to authorise the existing entries once (items the
-pure-Go path created are readable by both).
+The package has **no pure-Go fallback** (decision record below). A
+`CGO_ENABLED=0` build, or a cgo build that cannot load
+`libkylinkeystore.dylib` / `libkylinkeystore.so`, fails closed: every call
+returns `*Error{Code: backend_unavailable, Op: "load"}` with the resolver's
+message. Build with `CGO_ENABLED=1` and point `KYLINKEYSTORE_LIB` /
+`KYLINKEYSTORE_DIR` at the platform core slice. Windows is unaffected — it
+loads the DLL through `syscall` and needs no cgo.
+
+### R5 decision record — no pure-Go fallback
+
+- **Decision**: the Go wrapper is a thin binding only. The `CGO_ENABLED=0`
+  backends (macOS `/usr/bin/security`, Linux Secret Service via `godbus` and
+  the `pass` shell-out) were removed; a build without cgo fails closed with
+  `backend_unavailable`.
+- **Why**: two storage paths behind one API silently changed semantics —
+  different item access behaviour, a value transiently on the `security`
+  command line, and a `pass` fallback the core never uses. The SDK's
+  architecture rule is one core plus thin wrappers; a wrapper that owns a
+  backend is a second implementation, and R5 could only ever be "green" by
+  parity-by-inspection.
+- **Rejected alternative — architecture exception**: keep the fallback and
+  document it as the one sanctioned exception. Rejected because every other
+  wrapper and the mobile slices fail closed; a Go-only backend would make
+  conformance, error mapping and E2E-17 meaningless for that language.
+- **Breaking change**: a `CGO_ENABLED=0` build (Go's default when no C
+  compiler is present) now returns `backend_unavailable` from every call
+  instead of a working store. Such users must build with `CGO_ENABLED=1` and
+  ship (or point at) the core library.
+- **Evidence**: E2E-21 builds a throwaway module with `CGO_ENABLED=0` and
+  asserts `backend_unavailable`; `go vet`/`go build` pass on Windows and
+  cross-compile for `linux`/`darwin` with `CGO_ENABLED=0`.
 
 ## Python
 
@@ -281,9 +295,8 @@ The C-ABI wrappers share one library-resolution contract, first match wins:
 
 The Go Unix binding resolves symbols with `dlopen`/`dlsym`, so the library is
 **not** a link-time dependency there either. A `CGO_ENABLED=0` build cannot
-compile that loader at all, and a cgo build may simply lack the shared library;
-in both cases the package resolves a pure-Go backend instead (see the Go
-section above), so every Unix build keeps working without configuration.
+compile that loader at all, and a cgo build may lack the shared library; both
+fail closed with `backend_unavailable` (R5 — no pure-Go fallback).
 
 The Rust facade is different by design: it links the `kylinkeystore` core crate
 directly, so there is no shared library and no resolution step.

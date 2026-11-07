@@ -104,7 +104,7 @@ requested language and drives the plan's case list:
 | E2E-18 | two processes do not interfere | two runner processes, 6 interleaved rounds |
 | E2E-19 | exactly the six C ABI symbols; header contract | `dumpbin`/`nm` + `cargo test --test abi_header_contract` |
 | E2E-20 | sidecar digest + in-package metadata match the asset | `build/dist/*.tar.gz` |
-| E2E-21 | Go cgo and pure-Go agree | deferred until the open R5 policy is decided |
+| E2E-21 | Go `CGO_ENABLED=0` fails closed (no pure-Go fallback) | throwaway module calling `Get`, expects `backend_unavailable` |
 | E2E-22 | Credential Manager size boundary is stable | Windows-only 1024/1200/2048 probe |
 
 ```bash
@@ -125,10 +125,11 @@ python test/runners/e2e.py --lang python --case E2E-19
 build; `packaged` requires the artifact; `in-process` uses the repo build.
 `--strict` fails on any case that is skipped for a reason that is not one of
 the documented host deferrals above. Documented deferrals currently are:
-E2E-17 outside Linux (or when `pass` is installed), E2E-21 while R5 is open,
-E2E-22 outside Windows, E2E-20 with an empty `build/dist`, E2E-19 when the
-symbol tool is absent, and E2E-13 on macOS (the Keychain is per-app, plan §7
-R9, until a shared access group is verified). The harness prints byte lengths,
+E2E-17 outside Linux (or when `pass` is installed), E2E-21 on Windows or
+without a `go` toolchain (R5 changes Unix only), E2E-22 outside Windows,
+E2E-20 with an empty `build/dist`, E2E-19 when the symbol tool is absent, and
+E2E-13 on macOS (the Keychain is per-app, plan §7 R9, until a shared access
+group is verified). The harness prints byte lengths,
 hashes, case ids and language names only — never a stored value.
 
 CI wiring: each desktop `test` row runs the harness after the script-owned

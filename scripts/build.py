@@ -150,6 +150,24 @@ EXPECTED_RELEASE_SLOTS = (
     "js-any", "jslite-any", "java-any", "kotlin-any", "arkts-ohos-arm64",
 )
 
+# Phase 6 sample gate: the plan §3.2 proof matrix, one entry per (platform,
+# language) cell that must have an `examples/samples/sample*/build.json`.
+# `publish` refuses to run when a cell has no sample, so a release can never
+# ship without the sample evidence its acceptance rests on.
+EXPECTED_SAMPLE_CELLS = (
+    ("android", "dart"), ("android", "kotlin"),
+    ("ios", "dart"), ("ios", "swift"),
+    ("linux-x64", "cpp"), ("linux-x64", "go"), ("linux-x64", "java"),
+    ("linux-x64", "kotlin"), ("linux-x64", "python"),
+    ("macos-arm64", "cpp"), ("macos-arm64", "dart"), ("macos-arm64", "go"),
+    ("macos-arm64", "java"), ("macos-arm64", "js-lite"),
+    ("macos-arm64", "kotlin"), ("macos-arm64", "node"),
+    ("macos-arm64", "python"), ("macos-arm64", "rust"), ("macos-arm64", "swift"),
+    ("ohos", "arkts"),
+    ("windows-x64", "cpp"), ("windows-x64", "go"), ("windows-x64", "java"),
+    ("windows-x64", "node"), ("windows-x64", "python"),
+)
+
 # ScriptContract §3.1: multi-language build order. The Rust core is the artifact
 # every wrapper loads at runtime, so it builds first; the wrapper stages are
 # independent of each other and keep their LANGS order.
@@ -1918,6 +1936,75 @@ def _assert_release_completeness(slots, strict):
         log("  WARNING: " + msg)
 
 
+def _assert_sample_matrix(samples_dir=None):
+    """Phase 6 sample gate: every plan §3.2 cell must have a sample descriptor.
+
+    Host-independent (descriptors only, no toolchain), so it runs on the publish
+    runner. A missing sample is a hole in the evidence matrix, not a packaging
+    detail, so it blocks the release before any store call.
+    """
+    samples_dir = samples_dir or (REPO_ROOT / "examples" / "samples")
+    found = {}
+    for descriptor in sorted(samples_dir.glob("sample*/build.json")):
+        try:
+            meta = json.loads(descriptor.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            fail("sample gate FAILED: %s is unreadable (%s)" % (descriptor, exc))
+        cell = (meta.get("platform"), meta.get("language"))
+        if not all(cell):
+            fail("sample gate FAILED: %s must declare `platform` and `language`"
+                 % descriptor)
+        found.setdefault(cell, []).append(descriptor.parent.name)
+    expected = set(EXPECTED_SAMPLE_CELLS)
+    missing = sorted(expected - set(found))
+    if missing:
+        fail("sample gate FAILED: no sample for cell(s) %s (%d of %d declared cells "
+             "present). A red/missing sample must never reach a release (plan §6 Phase 6)."
+             % (missing, len(expected & set(found)), len(expected)))
+    for cell in sorted(set(found) - expected):
+        log("  WARNING: sample(s) %s for cell %r are not in the plan §3.2 matrix"
+            % (found[cell], cell))
+    log("  sample matrix complete: %d/%d declared cells" % (len(expected), len(expected)))
+
+
+def _assert_release_integrity(publishable, version):
+    """Phase 6 / R13: sidecar and in-package metadata gate (publish-side E2E-20).
+
+    A hand-gather or a download-merge can drop the `.sha256` companion (the
+    darwin-arm64 defect) or repack a tarball with the wrong product/version/
+    platform. Either would reach the store while the run stays green, so both
+    fail before the network boundary.
+    """
+    failures = []
+    for asset, m in publishable:
+        sidecar = asset.with_name(asset.name + ".sha256")
+        fields = sidecar.read_text(encoding="utf-8").split() if sidecar.is_file() else []
+        digest = hashlib.sha256(asset.read_bytes()).hexdigest()
+        if len(fields) != 2 or fields[0].lower() != digest or fields[1] != asset.name:
+            failures.append("%s: missing or mismatching .sha256 sidecar" % asset.name)
+            continue
+        try:
+            with tarfile.open(asset, "r:gz") as bundle:
+                meta = json.loads(
+                    bundle.extractfile(PRODUCT + ".json").read().decode("utf-8"))
+        except (tarfile.TarError, KeyError, AttributeError, ValueError) as exc:
+            failures.append("%s: no readable %s (%s)"
+                            % (asset.name, PRODUCT + ".json", exc))
+            continue
+        if meta.get("product") != PRODUCT or meta.get("version") != version:
+            failures.append("%s: metadata product/version %r/%r, want %r/%r"
+                            % (asset.name, meta.get("product"), meta.get("version"),
+                               PRODUCT, version))
+        platform = m.group("platform")
+        if platform not in (meta.get("platforms") or []):
+            failures.append("%s: metadata platforms %r do not include %r"
+                            % (asset.name, meta.get("platforms"), platform))
+    if failures:
+        fail("release integrity gate FAILED: " + "; ".join(failures))
+    log("  release integrity: %d asset(s) carry a matching sidecar + metadata"
+        % len(publishable))
+
+
 def cmd_publish(args):
     """ScriptContract §2.5: build + package → artifact CLI publish (the only step that necessarily touches the network)."""
     # Deliberate tripwire, independent of argparse: if a future edit ever adds a
@@ -2017,6 +2104,11 @@ def cmd_publish(args):
     # never passed through cmd_package — the network boundary is the last place
     # a fat wrapper can be caught.
     _assert_thin({asset.name: asset for asset, _ in publishable}, args.strict)
+    # Phase 6 gates, both host-independent and both before any network call:
+    # the sample matrix proves the evidence set is complete, and the integrity
+    # gate proves every asset carries its sidecar + agreeing metadata (E2E-20).
+    _assert_sample_matrix()
+    _assert_release_integrity(publishable, version)
     slots = {}  # slot -> asset name
     for asset, m in publishable:
         # The FILE is `<product>-<version>[-<language>]-<platform>.<ext>`, but the STORE names an
