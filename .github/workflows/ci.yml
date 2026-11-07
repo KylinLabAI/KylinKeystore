@@ -185,6 +185,10 @@ jobs:
       # Rows 1-4 build the native core slices (`--lang rust`); row 5 stages all
       # 9 `-any` wrappers. Eight of them need no toolchain; js-lite compiles the
       # core to wasm32, so that row installs Rust + the wasm target.
+      #
+      # OHOS (plan §6 Phase 5 / R8) is deliberately NOT a row: `ohos-arm64` +
+      # `arkts-ohos-arm64` need the DevEco NDK and an OHOS-capable runner. Until
+      # R8 lands, a release dispatch fails the U-4 slot gate — by design.
       matrix:
         include:
           - os: ubuntu-latest
@@ -320,6 +324,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.x'
+      # E2E-19 also runs `cargo test --test abi_header_contract`, so this job
+      # needs Rust (the packaged library itself is already built).
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install libsecret (E2E-19 header-contract build)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libsecret-1-dev
       # Plan R12: each platform adds ONE native-language packaged-slice case —
       # JNA on Windows, Node on macOS, C++ on Linux — so the packaged library is
       # loaded through a real binding on every runner, not only through Python.
@@ -386,20 +396,102 @@ jobs:
           else
             KYLINKEYSTORE_LIB="$lib" python3 test/runners/conformance.py --no-build --lang "python,${{ matrix.native_lang }}"
           fi
+      - name: ABI parity gate on the packaged slice (E2E-19)
+        # Exactly the six C ABI symbols must be exported, and the Rust header
+        # contract test must agree with core/include/kylinkeystore.h — run against
+        # the SAME extracted tarball that will be published.
+        shell: bash
+        run: |
+          set -euo pipefail
+          lib="extracted/${{ matrix.lib_rel }}"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            lib="$(cygpath -w "$PWD/$lib")"
+          fi
+          KYLINKEYSTORE_LIB="$lib" python3 test/runners/e2e.py \
+            --no-build --lang python --case E2E-19 --strict
+
+  # ------------------------------------------------------------------
+  # Sample matrix (plan §6 Phase 6) — REQUIRED check: every platform×language
+  # cell in plan §3.2 builds and passes its in-process self-test +
+  # wrong-library/stdin acceptance contract. `--strict` makes a missing
+  # toolchain fatal, so nothing silently drops out of the matrix.
+  # ------------------------------------------------------------------
+  samples:
+    name: Samples (${{ matrix.os }})
+    if: contains(github.event.inputs.RELEASE_TAG, '-rc')
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            dart: true
+            kotlin: true
+          - os: macos-latest
+            dart: true
+            kotlin: true
+            js_lite: true
+          - os: windows-latest
+            dart: false
+            kotlin: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.RELEASE_TAG }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Add wasm32 Rust target (js-lite sample)
+        if: matrix.js_lite
+        run: rustup target add wasm32-unknown-unknown
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: dart-lang/setup-dart@v1
+        if: matrix.dart
+      - name: Provision JNA (Java/Kotlin samples)
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "${RUNNER_TEMP}/jna.jar" \
+            https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.13.0/jna-5.13.0.jar
+          echo "JNA_JAR=${RUNNER_TEMP}/jna.jar" >> "$GITHUB_ENV"
+      - name: Provision the Kotlin compiler (Kotlin samples)
+        if: matrix.kotlin
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "${RUNNER_TEMP}/kotlin.zip" \
+            https://github.com/JetBrains/kotlin/releases/download/v2.2.20/kotlin-compiler-2.2.20.zip
+          unzip -q "${RUNNER_TEMP}/kotlin.zip" -d "${RUNNER_TEMP}"
+          echo "${RUNNER_TEMP}/kotlinc/bin" >> "$GITHUB_PATH"
+          echo "KOTLIN_LIBS=${RUNNER_TEMP}/kotlinc/lib" >> "$GITHUB_ENV"
+      - name: Sample matrix acceptance (accept-all, strict)
+        shell: bash
+        run: python3 scripts/sample_runner.py accept-all --strict
 
   # ------------------------------------------------------------------
   # Publish — ONE convergence point: every build row uploads build/dist/* and
   # this job merges them back into build/dist/, so the U-4 completeness gate
-  # inside `publish` sees exactly the 13 declared slots before any store call.
+  # inside `publish` sees exactly the 15 declared slots before any store call.
   # ------------------------------------------------------------------
   publish-test-package:
     name: Publish internal test packages (KylinArtifacts)
     if: contains(github.event.inputs.RELEASE_TAG, '-rc')
     # Deliberately NOT gated on the `test` job (template shape): test packages
-    # exist FOR QA — QA smoke-tests the package itself, so a red test matrix
-    # must not block the packages from reaching the internal QA channel. The
-    # quality gate that protects consumers is release.yml's U-4 + e2e flow.
-    needs: [build-test-package, e2e-core]
+    # exist FOR QA — QA smoke-tests the package itself, so a red unit matrix
+    # must not block the packages from reaching the internal QA channel. Plan
+    # §6 Phase 6 nevertheless makes the SAMPLE matrix and the E2E gates
+    # required: a missing/red sample or a broken packaged slice blocks publish.
+    needs: [build-test-package, e2e-core, samples]
     runs-on: ubuntu-latest
     env:
       # Internal QA test packages go to KylinArtifacts (the org's central

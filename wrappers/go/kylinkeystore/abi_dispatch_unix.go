@@ -2,19 +2,11 @@
 
 package kylinkeystore
 
-import "fmt"
-
-// loadABI prefers the cgo/dlopen loader and falls back to the pure-Go keystore
-// backend, so a CGO_ENABLED=0 build — and a cgo build without the shared
-// library — both work without any extra configuration.
+// loadABI resolves the C ABI with the cgo/dlopen loader only. There is
+// deliberately no pure-Go fallback (R5 decision, wrappers/README.md): a
+// CGO_ENABLED=0 build, or a cgo build whose shared library cannot be loaded,
+// fails closed with backend_unavailable — the wrapper never opens a second,
+// differently-behaving storage path.
 func loadABI() (abi, error) {
-	cgoABI, cgoErr := loadCgoABI()
-	if cgoErr == nil {
-		return cgoABI, nil
-	}
-	pureABI, pureErr := loadPureGoABI()
-	if pureErr == nil {
-		return pureABI, nil
-	}
-	return nil, fmt.Errorf("cgo loader: %v; pure-Go loader: %v", cgoErr, pureErr)
+	return loadCgoABI()
 }

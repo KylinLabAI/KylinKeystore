@@ -83,7 +83,11 @@ exception).
 | `… build <sample>` | build a single sample |
 | `… run <sample> -- <args>` | build + execute the CLI |
 | `… accept <sample>` | Phase-2 checks: self-test `0`, wrong `KYLINKEYSTORE_LIB` → `2`, argv value → `1`, stdin round trip |
-| `… accept-all` | every host-runnable sample, one exit code |
+| `… accept-all [--strict]` | every host-runnable sample, one exit code; `--strict` makes a missing toolchain fatal (the CI matrix gate) |
+
+CI provisioning for those checks: `JNA_JAR` (the Java/Kotlin binding jar) and
+`KOTLIN_LIBS` (a Kotlin compiler distribution's `lib/` directory), plus the
+language toolchains on `PATH` — both workflows' `samples` job does exactly that.
 
 Core input: it extracts the packaged slice (`build/<host>/<config>/pkg/*-<host>.tar.gz`)
 under `build/samples/<host>/<config>/vendor/`; the repo-local `stage/core` slice
@@ -153,6 +157,14 @@ These are the repo-specific decisions a reader of `build.py` should not have to 
   the five core slices, nine compiler-free wrappers and the platform-bound `arkts-ohos-arm64` wrapper
   have been gathered into `build/dist/` — which is what the CI convergence step does. The gate is why
   the accidental-partial-release class of defect cannot happen silently.
+- **Two more gates run in `publish` before any store call (plan §6 Phase 6).**
+  `_assert_sample_matrix` requires a sample descriptor for every plan §3.2
+  platform×language cell, so a missing sample blocks the release even on a host
+  that cannot build it; `_assert_release_integrity` requires a matching `.sha256`
+  sidecar and in-package metadata (product/version/platform) for every asset, so
+  a dropped sidecar (the `darwin-arm64` defect) or a repacked tarball is fatal.
+  Both are host-independent, so the Woodpecker hub and the GitHub publish path
+  enforce the same checks.
 - **`EXPECTED_RELEASE_SLOTS` = 15** (5 core slices + 9 thin `-any` wrappers + `arkts-ohos-arm64`):
   `darwin-x64`, `darwin-arm64`, `linux-x64`, `windows-x64`, `ohos-arm64`, `cplusplus-any`,
   `python-any`, `go-any`, `swift-any`, `dart-any`, `js-any`, `jslite-any`, `java-any`, `kotlin-any`,
