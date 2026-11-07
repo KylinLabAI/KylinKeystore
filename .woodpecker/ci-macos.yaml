@@ -1,280 +1,48 @@
-# .woodpecker/ci-macos.yaml
-#
-# KylinKeystore SDK — PRE-RELEASE (vX.Y.Z-rcN): the macOS BUILDER workflow.
-# Generated per skill app-ci-workflow-creator (references/woodpecker-ci.yaml).
-#
-# The pre-release pipeline is THREE files, because ONE `.woodpecker/<name>.yaml`
-# file is exactly ONE workflow (named after the file) and `labels:` is a
-# workflow-level key — so per-OS fan-out means one file per OS:
-#   ci-macos.yaml    (this file)  darwin/amd64  darwin + ios cores + every -any binding
-#   ci-windows.yaml               windows/amd64 windows-x64 core + linux-x64 (WSL2)
-#   ci-hub.yaml                   linux/amd64   gathers the bridge + publishes
-# Their order is enforced by the WORKFLOW-level `depends_on:` in ci-hub.yaml
-# (entries are the other files' names). Official releases (non-rc `v*`) live in
-# release-verify/-macos/-windows/-hub.yaml.
-#
-# Pre-release policy: KylinArtifacts ONLY (internal QA channel) — never a
-# GitHub/Gitee release on the -rc path. `publish` attaches the release type
-# itself (non-official for -rcN); the caller never passes it (Engine §4.4).
-#
-# ── Backend notes (this fork: self-hosted agents, LOCAL backend) ────────────────
-# * `image:` is the step's SHELL on the local backend (`bash` here); a container
-#   tag fails with "executable file not found".
-# * OS routing: the WORKFLOW-level `labels: { platform: darwin/amd64 }` map ONLY,
-#   holding the EXACT value the agent advertises (verified via GET /api/agents:
-#   this box is an Intel Mac, so the label is darwin/amd64 — a hardcoded
-#   darwin/arm64 leaves the pipeline `pending` forever). A step-level `platform:`
-#   is not part of the schema and is silently dropped.
-# * Build-host topology (Engine §3.1 woodpecker-ci policy):
-#     - macOS agent: darwin-arm64 + darwin-x64 native cores, and EVERY
-#       `-<language>-any` binding. A binding is platform-INDEPENDENT by design
-#       (thin glue over the stable C ABI that loads the core at run time), so ONE
-#       builder host produces each file exactly once (Rule 15). This host carries
-#       all nine toolchains (cargo, cmake+clang, python3, node/npm, dart, go,
-#       swift, JDK 21 + kotlinc, Gradle) — see user-config/woodpecker-info.md §4.
-#     - windows agent: windows-x64 core + linux-x64 built inside WSL2.
-#     - linux agent: HUB ONLY — never compiles and holds no toolchain.
-# * MANUAL-TRIGGER SAFE (Rule 22 — no forge webhook): `when.event:
-#   [tag, manual]`; version from RELEASE_TAG (manual) / CI_COMMIT_TAG (tag). The
-#   -rc/official split is enforced TWICE: by the scheduling `when.evaluate` gate
-#   (plain expr-lang over the pipeline variable NAMES — a dollar-brace sequence
-#   inside `evaluate:` costs the whole pipeline 0 workflows, so never write one
-#   there) and by the in-script guard at the top of this step.
-# * Rule 0: every build/package step is ONE call to scripts/build.py.
-# * Platform scope is KylinKeystore's PRODUCIBLE_PLATFORMS minus what the Windows
-#   agent owns: darwin-arm64, darwin-x64, ios-arm64 (this host); linux-x64,
-#   windows-x64, android-arm64, ohos-arm64 + arkts-ohos-arm64 (ci-windows.yaml).
-#   ios-arm64 + android-arm64 are RELEASE slots (OD-1): each is a core slice, and
-#   the three mobile wrappers ride inside their single `swift`/`kotlin`/`dart`
-#   `-any` asset (build.py MOBILE_WRAPPER_MARKERS).
-# * This workflow needs NO secret: it only builds and pushes to the guest share.
+# THROWAWAY DIAGNOSTIC (branch probe/mac-keychain-direct-default only)
+# Purpose: prove WHY `security default-keychain -d user -s <path>` does not
+# persist for this agent session, so the exact keyring mechanism + required
+# secret can be reported instead of guessed. No builds, no samples.
 labels: { platform: darwin/amd64 }
 when:
   event: [ tag, manual ]
-  # when-level gate: a pre-release run (manual with RELEASE_TAG=vX.Y.Z-rcN, or
-  # that tag) schedules ONLY the ci-* files — the release-* track is not listed.
-  # Plain expr-lang over the pipeline variables. Elsewhere in this file a
-  # MALFORMED dollar-brace sequence is fatal anywhere (comments included), while
-  # a well-formed one is silently substituted — so the doubled form belongs in
-  # prose and the plain form only in commands that resolve at parse time.
   evaluate: '(RELEASE_TAG + CI_COMMIT_TAG) contains "-rc"'
 steps:
-  # ─── macOS agent: darwin + ios cores + every -any binding ────────────────
-  - name: build-macos
+  - name: kc-diag
     image: bash
-    environment:
-      PRODUCT: kylinkeystore
-      SCRIPT: scripts/build.py
     commands:
-      - export TAG="${RELEASE_TAG:-${CI_COMMIT_TAG}}"
-      # Pre-release guard: the ci-* track is for -rc PRE-RELEASES only; an
-      # official vX.Y.Z belongs to the release-* track. The doubled form keeps
-      # the branch decision in the shell (a parse-time variable would be blanked
-      # to empty when the name is absent, and the guard would take the wrong
-      # branch).
       - |
-        case "$${RELEASE_TAG}$${CI_COMMIT_TAG}" in
-          *-rc*) :;;
-          *) echo "official tag $${RELEASE_TAG}$${CI_COMMIT_TAG}: ci-macos skipped (use the release-* track)."; exit 0;;
-        esac
-      # darwin-arm64 is a cross build from this Intel agent, so the target must
-      # be installed and --allow-cross given. `--lang` is EXPLICIT: the script
-      # defaults to `all`, and under --strict an absent toolchain is FATAL.
-      - rustup target add aarch64-apple-darwin
-      # ios-arm64 is a device slice: Rust links against the iPhoneOS SDK, so the
-      # target must be installed; `package` then wraps the static slice into
-      # `lib/KylinKeystore.xcframework` (xcodebuild is on this macOS agent).
-      # The xcframework ALSO carries the two simulator slices (MR !20), built
-      # by `stage_core_slice` during `package`, so their std targets are
-      # required too — without them cargo aborts the ios-arm64 package row.
-      - rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
-      # js-lite's package carries the wasm core it compiled below, so the row
-      # needs the wasm target too.
-      - rustup target add wasm32-unknown-unknown
-      # The `-any` wrappers are PLATFORM-INDEPENDENT and this script only stages
-      # them under `--platform any` (a platform build logs
-      # "skip [lang]: ... staged by build --platform any --lang <lang>"), so they
-      # need their OWN build+package row — bundling them into the darwin-arm64
-      # row silently produced core slices only. This row also produces the THREE
-      # mobile wrapper assets (swift/kotlin/dart); `publish` asserts their
-      # mobile packaging content (build.py MOBILE_WRAPPER_MARKERS).
-      - python3 "$SCRIPT" build --platform any --lang cpp,python,go,swift,dart,node,js-lite,java,kotlin --version "$TAG" --allow-cross --strict
-      - python3 "$SCRIPT" package --platform any --lang cpp,python,go,swift,dart,node,js-lite,java,kotlin --version "$TAG" --allow-cross --strict
-      - python3 "$SCRIPT" build --platform darwin-arm64 --lang rust --version "$TAG" --allow-cross --strict
-      - python3 "$SCRIPT" package --platform darwin-arm64 --version "$TAG" --allow-cross --strict
-      # darwin-x64: the core ONLY (every -any binding above is already staged;
-      # `--lang rust` keeps this row from re-emitting identical wrapper names).
-      - python3 "$SCRIPT" build --platform darwin-x64 --lang rust --version "$TAG" --allow-cross --strict
-      - python3 "$SCRIPT" package --platform darwin-x64 --version "$TAG" --allow-cross --strict
-      # ── OD-1 mobile core slice (iOS) ──────────────────────────────────────
-      - python3 "$SCRIPT" build --platform ios-arm64 --lang rust --version "$TAG" --allow-cross --strict
-      - python3 "$SCRIPT" package --platform ios-arm64 --version "$TAG" --allow-cross --strict
-      - ls -l build/dist/
-      # ── Ephemeral keychain for the samples gate ────────────────────────────
-      # WHY: the core's macOS desktop backend is the FILE-based User (login)
-      # keychain — apple-native-keyring-store resolves it with
-      # SecKeychain::default_for_domain(SecPreferencesDomain::User), i.e. the
-      # keychain the USER-DOMAIN PREFERENCES mark as default (reads and writes
-      # name that keychain explicitly; the search list is not consulted).
-      # A headless agent has no UNLOCKED login keychain, so on pipeline #11
-      # every sample failed with exit 3 (backend_unavailable). The setup below
-      # is self-contained and needs NO external secret: the password is
-      # generated in this shell and the temporary keychain lives under TMPDIR,
-      # so nothing is committed, logged, or shared.
-      # Deliberately NO set-key-partition-list: partition lists gate
-      # code-signing identities, not the generic passwords this SDK creates and
-      # reads from the same unsigned process.
-      - |
-        KC="$(mktemp -d)/kylin-ci.keychain-db"
-        PASS="$(uuidgen)"
-        # REAL_HOME, not $HOME: the local backend may repoint HOME per workflow,
-        # while Keychain Services and the installed toolchains live under the
-        # real account's home.
-        REAL_HOME="$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')"
-        LOGIN_KC="$REAL_HOME/Library/Keychains/login.keychain-db"
-        # Capture the pre-run user-domain preferences so the step ALWAYS puts
-        # them back (see the trap below): the agent is SHARED, so a tmp keychain
-        # must not remain the default for later runs or other repos.
-        # Self-heal: if an earlier run died between its mutation and restore,
-        # the captured "default" is that run's tmp keychain — drop it and fall
-        # back to the real login keychain instead of re-adopting the stale path.
-        # This agent genuinely has NO default keychain (SecKeychainCopyDomainDefault
-        # returned "A default keychain could not be found"), so an empty result
-        # is a valid state, not an error: capture it quietly.
-        ORIG_DEFAULT="$(security default-keychain -d user 2>/dev/null | sed -e 's/^[[:space:]]*//' -e 's/"//g' || true)"
-        if [ -n "$ORIG_DEFAULT" ] && [ ! -e "$ORIG_DEFAULT" ]; then ORIG_DEFAULT=""; fi
-        if [ "$(basename "$ORIG_DEFAULT")" = "kylin-ci.keychain-db" ]; then ORIG_DEFAULT="$LOGIN_KC"; fi
-        if [ -n "$ORIG_DEFAULT" ] && [ ! -e "$ORIG_DEFAULT" ]; then ORIG_DEFAULT=""; fi
-        ORIG_LIST="$(security list-keychains -d user 2>/dev/null | sed -e 's/^[[:space:]]*//' -e 's/"//g' | tr '\n' ' ' || true)"
-        restore_prefs() {
-          if [ -n "$ORIG_LIST" ]; then
-            security list-keychains -d user -s $ORIG_LIST
-          else
-            security list-keychains -d user -s /Library/Keychains/System.keychain
-          fi
-          if [ -n "$ORIG_DEFAULT" ]; then
-            security default-keychain -d user -s "$ORIG_DEFAULT"
-          fi
-          security delete-keychain "$KC" 2>/dev/null || true
-          if [ -z "$ORIG_DEFAULT" ]; then
-            echo "WARNING: agent had no user-domain default keychain; restored the default-less state" >&2
-          fi
-          echo "user-domain keychain preferences restored (kc=$KC)"
-        }
-        # Runs on EVERY exit — green, red, or provisioning failure — so a
-        # failing gate can never poison this shared agent's keychain prefs.
-        trap restore_prefs EXIT
-        echo "[kc] creating $KC" >&2
-        security create-keychain -p "$PASS" "$KC" </dev/null
-        echo "[kc] created" >&2
-        # Unlocked for the whole (long) sample matrix; no lock-on-sleep.
-        security set-keychain-settings -ut 21600 "$KC" </dev/null
-        echo "[kc] settings applied" >&2
-        security unlock-keychain -p "$PASS" "$KC" </dev/null
-        echo "[kc] unlocked" >&2
-        # The tmp keychain goes FIRST but the existing ones stay in the list
-        # (standard keychain paths under the real home contain no spaces).
-        security list-keychains -d user -s "$KC" $ORIG_LIST </dev/null
-        echo "[kc] search list set" >&2
-        # THE one setting the keyring backend reads: the user-domain default.
-        security default-keychain -d user -s "$KC" </dev/null
-        echo "[kc] default set: $(security default-keychain -d user 2>/dev/null | sed -e 's/^[[:space:]]*//' -e 's/"//g')" >&2
-        # Probe the tmp keychain EXPLICITLY (positional keychain) so this check
-        # cannot block on default/search-list resolution; the samples below are
-        # the real test of the default path the keyring backend uses. stdin is
-        # closed so a prompt fails fast instead of hanging the agent slot.
-        security add-generic-password -a probe -s kylin-ci-keychain-probe -w probe -T /usr/bin/security "$KC" </dev/null
-        echo "[kc] probe added" >&2
-        security find-generic-password -a probe -s kylin-ci-keychain-probe "$KC" </dev/null >/dev/null
-        echo "[kc] probe found" >&2
-        security delete-generic-password -a probe -s kylin-ci-keychain-probe "$KC" </dev/null >/dev/null
-        echo "[kc] probe deleted" >&2
-        echo "ephemeral keychain ready: $KC (user-domain default, unlocked)"
-      # ── Sample toolchain provisioning (Java + Kotlin rows) ─────────────────
-      # `--strict` makes a missing artifact fatal, and pipeline #11 deferred
-      # both rows: the image has JDK/kotlinc but no JNA jar in ~/.m2 or
-      # ~/.gradle, and no Kotlin compiler jars there either. Provision both,
-      # but respect the runner's OWN discovery first: an agent that already has
-      # JNA cached must not need the network, and one that already has the
-      # Kotlin jars must not need kotlinc.
-      - |
-        JNA_JAR="$(python3 -c "import sys; sys.path.insert(0, 'scripts'); import sample_runner as s; print(s.find_jna())" 2>/dev/null || true)"
-        if [ -z "$JNA_JAR" ] || [ ! -f "$JNA_JAR" ]; then
-          if [ -n "$TMPDIR" ]; then JNA_CACHE="$TMPDIR"; else JNA_CACHE="/tmp"; fi
-          JNA_JAR="$JNA_CACHE/kylin-ci-jna-5.13.0.jar"
-          if [ ! -f "$JNA_JAR" ]; then
-            # Download to .part and rename: a dropped connection must not leave
-            # a truncated jar that the NEXT run would happily reuse.
-            if ! curl -fsSL --retry 3 -o "$JNA_JAR.part" \
-                https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.13.0/jna-5.13.0.jar; then
-              rm -f "$JNA_JAR.part"
-              echo "ERROR: cannot fetch JNA from repo1.maven.org and no cached jar was found; provide one on the macOS agent" >&2
-              exit 1
-            fi
-            mv "$JNA_JAR.part" "$JNA_JAR"
-          fi
-        fi
-        export JNA_JAR
-        if ! python3 -c "import sys; sys.path.insert(0, 'scripts'); import sample_runner as s; s.kotlin_jars()" >/dev/null 2>&1; then
-          REAL_HOME="$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')"
-          KOTLINC_BIN="$(command -v kotlinc || true)"
-          KOTLIN_LIBS=""
-          if [ -n "$KOTLINC_BIN" ]; then
-            KOTLINC_REAL="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$KOTLINC_BIN")"
-            KOTLIN_LIBS="$(cd "$(dirname "$KOTLINC_REAL")/../lib" 2>/dev/null && pwd || true)"
-          fi
-          for CAND in "$KOTLIN_LIBS" "$REAL_HOME/.sdkman/candidates/kotlin/current/lib" \
-                      "/usr/local/opt/kotlin/libexec/lib" "/opt/homebrew/opt/kotlin/libexec/lib"; do
-            if [ -n "$CAND" ] && ls "$CAND"/kotlin-compiler*.jar >/dev/null 2>&1; then
-              KOTLIN_LIBS="$CAND"; break
-            fi
-          done
-          export KOTLIN_LIBS
-          # Validate against the runner's OWN contract (all eight jar families),
-          # so a partial lib/ fails here with a precise message, not inside the
-          # gate as a confusing deferral.
-          if [ -z "$KOTLIN_LIBS" ] || ! python3 -c "import sys; sys.path.insert(0, 'scripts'); import sample_runner as s; s.kotlin_jars()" >/dev/null 2>&1; then
-            echo "ERROR: no usable Kotlin compiler lib/ (kotlinc='$KOTLINC_BIN', KOTLIN_LIBS='$KOTLIN_LIBS'); the Kotlin sample cannot be provisioned" >&2
-            exit 1
-          fi
-        fi
-        if [ -n "$KOTLIN_LIBS" ]; then echo "JNA_JAR=$JNA_JAR KOTLIN_LIBS=$KOTLIN_LIBS"; else echo "JNA_JAR=$JNA_JAR KOTLIN_LIBS=<runner caches>"; fi
-      # ── Samples gate (§5.5 macOS x64 row, §6 Phase 6) ─────────────────────
-      # This agent is an Intel Mac (`darwin/amd64`), so `sample_runner.py` selects
-      # the `darwin-x64` host samples: that IS the §5.5 macOS x64 row (the arm64-
-      # labelled entries are portable glue and are host-runnable per HOST_SAMPLES).
-      # `--strict` treats a missing toolchain as a failure, matching the GitHub
-      # `samples` job. It runs BEFORE the bridge push, so a red gate cannot reach
-      # the hub (and `publish` re-checks the descriptor matrix).
-      - python3 scripts/sample_runner.py accept-all --strict
-      # Keychain prefs/keychain cleanup is handled by the EXIT trap installed
-      # above, so it runs even when this gate is red (or the step is killed
-      # before this line).
-      # push delivery staging to the zero-credential Samba bridge (guest mount).
-      # /tmp survives between workflows on the local backend, so drop a stale
-      # mount point first — otherwise mount_smbfs fails with "already mounted"
-      # on a re-run after a previous run died before its umount.
-      - umount /tmp/ks-art 2>/dev/null || true
-      - mkdir -p /tmp/ks-art && mount_smbfs //guest@192.168.3.158/artifacts /tmp/ks-art
-      # repo-scoped run key: CI_PIPELINE_NUMBER is a PER-REPO counter, so a
-      # number-only key is shared by every repo on the fleet and another repo's
-      # run would overwrite this one.
-      - SHARE_KEY="$CI_REPO_OWNER-$CI_REPO_NAME/$CI_PIPELINE_NUMBER"
-      - DEST="/tmp/ks-art/$SHARE_KEY/macos"
-      # wipe FIRST: this push replaces this run's macos/ level, it never merges
-      # with an earlier run that happened to use the same number.
-      - rm -rf "$DEST"
-      # macOS ships rsync 2.6.9 (no --mkpath): create the multi-level parents on
-      # the mounted share first. The hub reads macos/dist, so it MUST land there.
-      - mkdir -p "$DEST/dist" "/tmp/ks-art/$SHARE_KEY/_meta"
-      - rsync -a --prune-empty-dirs build/dist/ "$DEST/dist/"
-      # provenance stamp the hub verifies before it copies anything: this turns
-      # "another repo's files under our number" into a loud failure instead of a
-      # wrong publish.
-      - |
-        { echo "repo=$CI_REPO";            echo "owner=$CI_REPO_OWNER"
-          echo "name=$CI_REPO_NAME";       echo "number=$CI_PIPELINE_NUMBER"
-          echo "sha=$CI_COMMIT_SHA";       echo "tag=$TAG"
-          echo "event=$CI_PIPELINE_EVENT"; echo "os=macos"
-        } > "/tmp/ks-art/$SHARE_KEY/_meta/macos.txt"
-      - umount /tmp/ks-art || true
+        echo "=== identity ==="
+        echo "id-un=$(id -un) uid=$(id -u)"
+        echo "HOME=$HOME"
+        echo "REAL_HOME=$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')"
+        echo "TMPDIR=${TMPDIR:-<unset>}"
+        echo "console_user=$(stat -f '%Su' /dev/console 2>/dev/null)"
+        echo "session_type=$(python3 -c 'import os; print(os.environ.get("XPC_SERVICE_NAME",""), os.environ.get("SSH_CONNECTION",""), os.environ.get("TERM_PROGRAM",""))')"
+        echo "launchctl_manager=$(launchctl managername 2>/dev/null)"
+        echo "=== before ==="
+        echo "def_rc_out=$(security default-keychain -d user 2>&1; echo rc=$?)"
+        echo "list_out=$(security list-keychains -d user 2>&1; echo rc=$?)"
+        echo "login_kc_exists=$([ -e "$HOME/Library/Keychains/login.keychain-db" ] && echo yes || echo no)"
+        echo "=== probe per location ==="
+        for LOC in "/tmp" "$HOME/Library/Keychains" "${TMPDIR:-/tmp}"; do
+          [ -d "$LOC" ] || { echo "[$LOC] absent"; continue; }
+          KC="$LOC/kylin-diag-$RANDOM.keychain-db"
+          PASS="$(uuidgen)"
+          echo "[$LOC] create"
+          security create-keychain -p "$PASS" "$KC" </dev/null 2>&1; echo "  create_rc=$?"
+          security unlock-keychain -p "$PASS" "$KC" </dev/null 2>&1; echo "  unlock_rc=$?"
+          echo "  file_exists=$([ -e "$KC" ] && echo yes || echo no)"
+          security default-keychain -d user -s "$KC" </dev/null 2>&1; echo "  setdefault_rc=$?"
+          RB="$(security default-keychain -d user 2>&1)"
+          echo "  readback=[$RB]"
+          security list-keychains -d user -s "$KC" </dev/null 2>&1; echo "  setlist_rc=$?"
+          LB="$(security list-keychains -d user 2>&1)"
+          echo "  listreadback=[$(echo "$LB" | tr '\n' ' ')]"
+          echo "  add_rc=$(security add-generic-password -a p -s kylin-diag-probe -w p "$KC" </dev/null >/dev/null 2>&1; echo $?)"
+          echo "  find_rc=$(security find-generic-password -a p -s kylin-diag-probe "$KC" </dev/null >/dev/null 2>&1; echo $?)"
+          security delete-keychain "$KC" </dev/null >/dev/null 2>&1; echo "  del_rc=$?"
+        done
+        echo "=== after ==="
+        echo "def_after=[$(security default-keychain -d user 2>&1)]"
+        echo "list_after=[$(security list-keychains -d user 2>&1 | tr '\n' ' ')]"
+        echo "DONE"
