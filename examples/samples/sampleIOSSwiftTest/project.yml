@@ -13,7 +13,10 @@ targets:
       - path: Sources
       # The Swift wrapper is shared with the desktop package; on iOS it uses
       # the direct-symbol path (`#if os(iOS)` in KylinKeystore.swift).
-      - path: ../../wrappers/swift/Sources/KylinKeystore
+      # Paths in this spec resolve against the SPEC directory
+      # (`examples/samples/sampleIOSSwiftTest/`), so the wrapper needs three
+      # `..` hops to reach the repo root (`examples/wrappers/...` does not exist).
+      - path: ../../../wrappers/swift/Sources/KylinKeystore
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ai.kylinlab.sampleiosswifttest
