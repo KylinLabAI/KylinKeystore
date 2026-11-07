@@ -24,11 +24,13 @@ import Glibc
 // Secret values are returned as a redacted `Secret` whose `expose()` is the
 // only reader; `description` / `debugDescription` render `****`.
 //
-// Platform support: macOS and Linux load via `dlopen`/`dlsym`. Windows (Swift)
-// is intentionally a fail-closed stub: this repo's dev host has no Swift
-// toolchain, so WinSDK interop could not be compiled or reviewed against a
-// real environment — a clear `backend_unavailable` beats unverifiable code.
-// See README.md.
+// Platform support: macOS and Linux load via `dlopen`/`dlsym`. iOS links the
+// core statically (the slice ships `libkylinkeystore.a` / an `.xcframework`):
+// `dlopen` does not exist for app code there, so the symbols are referenced
+// directly through the app's bridging header. Windows (Swift) is intentionally
+// a fail-closed stub: this repo's dev host has no Swift toolchain, so WinSDK
+// interop could not be compiled or reviewed against a real environment — a
+// clear `backend_unavailable` beats unverifiable code. See README.md.
 
 // MARK: - Stable error codes (shared with every KylinKeystore wrapper)
 
@@ -197,6 +199,10 @@ private func platformLoad(_ path: String) -> (handle: LibraryHandle?, error: Str
     return (nil, "load \(path): the Swift wrapper does not support Windows yet — "
             + "set KYLINKEYSTORE_LIB and use another binding, or contribute a "
             + "reviewed WinSDK loader")
+    #elseif os(iOS)
+    // The iOS slice is a static library linked into the app. The sentinel handle
+    // selects the direct-symbol path in `platformSymbol`.
+    return (staticLinkedHandle, nil)
     #else
     let handle = path.withCString { cPath -> LibraryHandle? in
         dlopen(cPath, RTLD_NOW | RTLD_LOCAL)
@@ -209,17 +215,44 @@ private func platformLoad(_ path: String) -> (handle: LibraryHandle?, error: Str
     #endif
 }
 
+#if os(iOS)
+/// Non-dlopen handle standing for "the core is statically linked".
+private let staticLinkedHandle = UnsafeMutableRawPointer(bitPattern: 1)!
+#endif
+
 private func platformSymbol(_ handle: LibraryHandle, _ name: String) -> UnsafeMutableRawPointer? {
     #if os(Windows)
     return nil
+    #elseif os(iOS)
+    // The bridging header imports `core/include/kylinkeystore.h`, so each C
+    // function is a directly addressable symbol.
+    switch name {
+    case "kylinkeystore_set":
+        return unsafeBitCast(kylinkeystore_set, to: UnsafeMutableRawPointer.self)
+    case "kylinkeystore_get":
+        return unsafeBitCast(kylinkeystore_get, to: UnsafeMutableRawPointer.self)
+    case "kylinkeystore_delete":
+        return unsafeBitCast(kylinkeystore_delete, to: UnsafeMutableRawPointer.self)
+    case "kylinkeystore_exists":
+        return unsafeBitCast(kylinkeystore_exists, to: UnsafeMutableRawPointer.self)
+    case "kylinkeystore_backend_name":
+        return unsafeBitCast(kylinkeystore_backend_name, to: UnsafeMutableRawPointer.self)
+    case "kylinkeystore_last_error":
+        return unsafeBitCast(kylinkeystore_last_error, to: UnsafeMutableRawPointer.self)
+    default:
+        return nil
+    }
     #else
     return name.withCString { dlsym(handle, $0) }
     #endif
 }
 
 private func platformClose(_ handle: LibraryHandle) {
-    #if !os(Windows)
+    #if !os(Windows) && !os(iOS)
     dlclose(handle)
+    #endif
+    #if os(iOS)
+    _ = handle // statically linked: nothing to close
     #endif
 }
 

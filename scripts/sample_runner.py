@@ -354,6 +354,11 @@ def ensure_node_addon() -> None:
 def prepare(sample: str) -> dict:
     """Build (if needed) and return {cmd, cwd, env, shell} for one sample."""
     folder, descriptor = meta(sample)
+    deferred = descriptor.get("deferred")
+    if deferred:
+        reason = deferred.get(HOST) or deferred.get("default")
+        if reason:
+            fail("%s cannot be built on %s: %s" % (sample, HOST, reason))
     language = descriptor["language"]
     out = out_dir(sample)
     core = ensure_core_slice()
