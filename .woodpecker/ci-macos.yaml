@@ -43,7 +43,8 @@
 # * Rule 0: every build/package step is ONE call to scripts/build.py.
 # * Platform scope is KylinKeystore's PRODUCIBLE_PLATFORMS minus what the Windows
 #   agent owns: darwin-arm64, darwin-x64 (this host); linux-x64, windows-x64
-#   (ci-windows.yaml). There is no ios/android/ohos/wasm slice for this SDK.
+#   (ci-windows.yaml). ios-arm64 / android-arm64 / ohos-arm64 are producible but
+#   build-only (no release slot) and have no runner on this track yet.
 # * This workflow needs NO secret: it only builds and pushes to the guest share.
 labels: { platform: darwin/amd64 }
 when:
@@ -92,6 +93,14 @@ steps:
       - python3 "$SCRIPT" build --platform darwin-x64 --lang rust --version "$TAG" --allow-cross --strict
       - python3 "$SCRIPT" package --platform darwin-x64 --version "$TAG" --allow-cross --strict
       - ls -l build/dist/
+      # ── Samples gate (§5.5 macOS x64 row, §6 Phase 6) ─────────────────────
+      # This agent is an Intel Mac (`darwin/amd64`), so `sample_runner.py` selects
+      # the `darwin-x64` host samples: that IS the §5.5 macOS x64 row (the arm64-
+      # labelled entries are portable glue and are host-runnable per HOST_SAMPLES).
+      # `--strict` treats a missing toolchain as a failure, matching the GitHub
+      # `samples` job. It runs BEFORE the bridge push, so a red gate cannot reach
+      # the hub (and `publish` re-checks the descriptor matrix).
+      - python3 scripts/sample_runner.py accept-all --strict
       # push delivery staging to the zero-credential Samba bridge (guest mount).
       # /tmp survives between workflows on the local backend, so drop a stale
       # mount point first — otherwise mount_smbfs fails with "already mounted"
