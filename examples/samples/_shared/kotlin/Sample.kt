@@ -32,8 +32,8 @@ import java.util.UUID
 object Sample {
     private const val MASK = "****"
     private const val SENTINEL = "sentinel-do-not-print-7f3a"
-    private val LONG_VALUE = "x".repeat(1200)
-    private const val UNICODE_VALUE = "caf\u00e9-\u4e3a\u4ec0\u4f7f\u7528-\ud83d\udd11"
+    private val LONG_VALUE = "k".repeat(1200)
+    private const val UNICODE_VALUE = "\u5bc6\u94a5-\ud83d\udd11-caf\u00e9-\u00df-\u65e5\u672c\u8a9e"
 
     private const val USAGE =
         "usage: sample --self-test | --backend | --set <name> (value on stdin) | " +

@@ -45,12 +45,12 @@ namespace {
 
 const char *kMask = "****";
 const char *kSentinel = "sentinel-do-not-print-7f3a";
-const std::string kLongValue(1200, 'x');
-// café-为什么使用-🔑 (UTF-8 bytes spelled out so the sample needs no UTF-8
+const std::string kLongValue(1200, 'k');
+// 密钥-🔑-café-ß-日本語 (UTF-8 bytes spelled out so the sample needs no UTF-8
 // source-file support from the compiler).
 const std::string kUnicodeValue =
-    "caf\xc3\xa9-\xe4\xb8\xba\xe4\xbb\x80\xe4\xb9\x88\xe4\xbd\xbf\xe7\x94\xa8-"
-    "\xf0\x9f\x94\x91";
+    "\xe5\xaf\x86\xe9\x92\xa5-\xf0\x9f\x94\x91-caf\xc3\xa9-\xc3\x9f-"
+    "\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e";
 
 const char *kUsage =
     "usage: sample --self-test | --backend | --set <name> (value on stdin) | "

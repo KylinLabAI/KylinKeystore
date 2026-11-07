@@ -28,8 +28,8 @@ const util = require('node:util');
 const ks = require(path.join(__dirname, '..', '..', '..', '..', 'wrappers', 'node'));
 
 const MASK = '****';
-const LONG_VALUE = 'x'.repeat(1200);
-const UNICODE_VALUE = 'café-为什么-\u{1F511}';
+const LONG_VALUE = 'k'.repeat(1200);
+const UNICODE_VALUE = '\u5bc6\u94a5-\u{1F511}-caf\u00e9-\u00df-\u65e5\u672c\u8a9e';
 const SENTINEL = 'sentinel-do-not-print-7f3a';
 
 const USAGE =

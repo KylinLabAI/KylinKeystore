@@ -33,8 +33,8 @@ const (
 )
 
 var (
-	longValue    = strings.Repeat("x", 1200)
-	unicodeValue = "café-为什么使用-🔑"
+	longValue    = strings.Repeat("k", 1200)
+	unicodeValue = "密钥-🔑-café-ß-日本語"
 )
 
 // A case this single-process CLI cannot run; `reason` names its owner.
