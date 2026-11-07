@@ -1,4 +1,6 @@
 //! Linux backend selection: prefer the Secret Service, fall back to `pass`.
+//! Mobile builds use their platform store (`src/mobile.rs`) and never reach
+//! this module's probes.
 //!
 //! Detection runs once per process and is cached, so one secret is always read
 //! from the backend it was written to. `choose` is platform-independent so it
@@ -14,8 +16,15 @@ use std::sync::OnceLock;
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) enum Backend {
     /// The platform store reached through the `keyring` crate
-    /// (Secret Service on Linux).
+    /// (Secret Service on Linux, Keychain on macOS, Credential Manager on
+    /// Windows). `keyring` has no iOS/Android store, so those targets use
+    /// [`Backend::Mobile`].
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     Keyring,
+    /// The iOS Keychain / Android Keystore store selected in
+    /// [`crate::mobile`].
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    Mobile,
     /// The `pass` password-store CLI.
     #[cfg(any(target_os = "linux", all(test, unix)))]
     Pass,
@@ -62,7 +71,18 @@ fn resolve() -> Backend {
         );
         backend
     }
-    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "linux")))]
+    #[cfg(all(
+        not(target_arch = "wasm32"),
+        any(target_os = "ios", target_os = "android")
+    ))]
+    {
+        Backend::Mobile
+    }
+    #[cfg(all(
+        not(target_arch = "wasm32"),
+        not(target_os = "linux"),
+        not(any(target_os = "ios", target_os = "android"))
+    ))]
     {
         Backend::Keyring
     }

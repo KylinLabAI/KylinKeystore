@@ -41,23 +41,27 @@ impl fmt::Display for SecretError {
 impl std::error::Error for SecretError {}
 
 /// Translate a `keyring` failure into an SDK variant.
-pub(crate) fn map_keyring_err(service: &str, e: keyring::Error) -> SecretError {
+///
+/// `keyring` re-exports `keyring-core`'s error type, and the mobile backend
+/// (`src/mobile.rs`) links `keyring-core` directly, so one mapping serves
+/// every platform.
+pub(crate) fn map_keyring_err(service: &str, e: keyring_core::Error) -> SecretError {
     match e {
-        keyring::Error::NoEntry => SecretError::Other {
+        keyring_core::Error::NoEntry => SecretError::Other {
             service: service.to_string(),
             detail: "no entry".to_string(),
         },
-        keyring::Error::PlatformFailure(_) => SecretError::BackendUnavailable {
+        keyring_core::Error::PlatformFailure(_) => SecretError::BackendUnavailable {
             service: service.to_string(),
             detail: e.to_string(),
         },
-        keyring::Error::NoStorageAccess(_) => SecretError::AccessDenied {
+        keyring_core::Error::NoStorageAccess(_) => SecretError::AccessDenied {
             service: service.to_string(),
             detail: e.to_string(),
         },
         // The stored bytes exist but are not valid UTF-8, so they can never be
         // handed out as a `&str`.
-        keyring::Error::BadEncoding(_) => SecretError::NotUtf8 {
+        keyring_core::Error::BadEncoding(_) => SecretError::NotUtf8 {
             service: service.to_string(),
         },
         _ => SecretError::Other {
@@ -98,18 +102,21 @@ mod tests {
     #[test]
     fn map_keyring_err_maps_variants() {
         // NoEntry is mapped to Other; PlatformFailure -> BackendUnavailable.
-        let noentry = map_keyring_err("svc", keyring::Error::NoEntry);
+        let noentry = map_keyring_err("svc", keyring_core::Error::NoEntry);
         assert!(matches!(noentry, SecretError::Other { .. }));
         let io_err = std::io::Error::other("boom");
-        let platform = map_keyring_err("svc", keyring::Error::PlatformFailure(Box::new(io_err)));
+        let platform = map_keyring_err(
+            "svc",
+            keyring_core::Error::PlatformFailure(Box::new(io_err)),
+        );
         assert!(matches!(platform, SecretError::BackendUnavailable { .. }));
         let storage = map_keyring_err(
             "svc",
-            keyring::Error::NoStorageAccess(Box::new(std::io::Error::other("denied"))),
+            keyring_core::Error::NoStorageAccess(Box::new(std::io::Error::other("denied"))),
         );
         assert!(matches!(storage, SecretError::AccessDenied { .. }));
         // A non-UTF-8 stored value exists but can never be handed out as &str.
-        let bad = map_keyring_err("svc", keyring::Error::BadEncoding(vec![0x80]));
+        let bad = map_keyring_err("svc", keyring_core::Error::BadEncoding(vec![0x80]));
         assert!(matches!(bad, SecretError::NotUtf8 { .. }));
     }
 }

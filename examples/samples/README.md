@@ -1,8 +1,13 @@
-# KylinKeystore desktop samples
+# KylinKeystore samples
+
+Desktop samples follow the CLI contract below. The mobile samples (`sampleIOSSwiftTest`,
+`sampleAndroidKotlinTest`, `sampleAndroidDartTest`, `sampleIOSDartTest`) are
+GUI apps with the same five operations and an in-app self-test (E2E-23);
+`sample_runner.py` lists them but reports their host blocker instead of building them.
 
 One folder per catalog entry from the SDK plan (§2) — `sample<Platform><Lang>Test`
-— with a thin entry file and a `build.json` descriptor. Every folder runs the
-same CLI contract against the *packaged* core slice, so a sample proves the
+— with a thin entry file and a `build.json` descriptor. Every desktop folder runs
+the same CLI contract against the *packaged* core slice, so a sample proves the
 published artifact and wrapper source, not the repo's `core/src`.
 
 ## Layout
@@ -94,7 +99,37 @@ on Windows through whichever catalog entry is portable (the Kotlin/Dart/Rust/
 js-lite "mac" entries above), so the deferred item is the *host platform*, not
 the binding logic.
 
-## Deferred verification
+## Mobile samples (plan §3.2, Phase 4)
+
+| sample | platform | binding path | GUI + in-app self-test |
+| --- | --- | --- | --- |
+| `sampleIOSSwiftTest` | iOS arm64 | Swift wrapper, `#if os(iOS)` direct C symbols (static slice) | yes (E2E-23) |
+| `sampleAndroidKotlinTest` | Android arm64 | Kotlin Android facade + JNI bridge (`core/src/jni_bridge.rs`) | yes (E2E-23) |
+| `sampleAndroidDartTest` | Android arm64 | Dart FFI over the Flutter plugin's `jniLibs` slice | yes (E2E-23) |
+| `sampleIOSDartTest` | iOS arm64 | Dart FFI over the static slice linked into Runner | yes (E2E-23) |
+
+Mobile slices are produced by `scripts/build.py`:
+
+```bash
+python scripts/build.py build --platform android-arm64 --allow-cross
+python scripts/build.py build --platform ios-arm64 --lang rust   # macOS + Xcode
+```
+
+`android-arm64` is produced on this Windows host (NDK 28 + the installed
+`aarch64-linux-android` rust target); `ios-arm64` needs a macOS host with Xcode.
+
+### Deferred verification (mobile)
+
+| item | blocker | what remains unproven |
+| --- | --- | --- |
+| iOS slice link + `.xcframework` | no macOS/Xcode/Swift on this host | `cargo build --target aarch64-apple-ios`, `xcodebuild -create-xcframework`, simulator run |
+| `sampleIOSSwiftTest` | same | Swift compile, Xcode build, in-app E2E-23 |
+| Android in-app E2E-23 | no emulator booted on this host; APK build only | runtime against Android Keystore on an arm64 emulator/device |
+| `sampleAndroidKotlinTest` | same | APK assembly is **verified on this host** (Gradle wrapper added, `:app:assembleDebug` green, APK contains `lib/arm64-v8a/libkylinkeystore.so`); only install + in-app E2E-23 remains (no booted emulator/device) |
+| Flutter iOS plugin link | no CocoaPods/Xcode here | `pod install` + `flutter build ios` |
+| Flutter Android APK | Flutter engine JARs (`io.flutter:arm64_v8a_release`, `flutter_embedding_release`) are not in the Gradle cache and `download.flutter.io` measured ~37 KB/s for a 40.2 MB artifact, so Gradle cannot finish `assembleRelease`; the plugin's `stageCore` / `mergeReleaseNativeLibs` tasks do run and produce `lib/arm64-v8a/libkylinkeystore.so` | download the engine JARs on a normal-bandwidth runner, then APK assembly + in-app self-test on a device |
+
+### Deferred verification (desktop)
 
 | item | blocker | what remains unproven |
 | --- | --- | --- |

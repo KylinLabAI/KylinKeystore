@@ -1,0 +1,10 @@
+{
+  "name": "sampleAndroidKotlinTest",
+  "platform": "android",
+  "language": "kotlin",
+  "form": "gui",
+  "entry": "app/src/main/kotlin/ai/kylinlab/sampleandroidkotlin/MainActivity.kt",
+  "deferred": {
+    "default": "APK assembly is verified on this Windows host (JDK 17+, Android SDK, NDK). Build the slice with `python scripts/build.py build --platform android-arm64 --allow-cross`, then `KYLINKEYSTORE_ANDROID_LIB=<stage>/lib ./gradlew :app:assembleDebug`; the APK packages `lib/arm64-v8a/libkylinkeystore.so` (verified). Deferred only: install + run the in-app self-test (E2E-23) against Android Keystore — this host has no booted arm64 emulator/device."
+  }
+}

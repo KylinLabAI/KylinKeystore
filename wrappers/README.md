@@ -21,9 +21,9 @@ Every wrapper shares the same stable error codes:
 | `js-lite` | ✅ | Web (WASM) binding: the core compiled to `wasm32-unknown-unknown` + host imports; `node:test` suite (16 tests) + the shared conformance fixture. See [`js-lite/README.md`](js-lite/README.md). |
 | `java` | ✅ | JNA (+ gson in the runner); plain-`main` test harness. |
 | `cpp` | ✅ | Header-only `kylinkeystore.hpp`, runtime `LoadLibrary`/`dlopen`; `test/test.cpp`. |
-| `swift` | ⚠️ | Sources + runner + XCTest delivered; runner is registered in the conformance matrix (build-then-run, so SwiftPM's log never pollutes the JSON-lines pipe); `swift build`/`swift test`/conformance still **deferred** (no `swiftc` on this host); Windows loader fail-closed — see [`swift/README.md`](swift/README.md). |
-| `kotlin` | ✅ | JNA (+ gson in the runner), offline embeddable compiler; plain-`main` test harness. |
-| `dart` | ✅ | `dart:ffi` + `package:ffi`; `dart test` suite (12 tests). |
+| `swift` | ⚠️ | Sources + runner + XCTest delivered; runner is registered in the conformance matrix (build-then-run, so SwiftPM's log never pollutes the JSON-lines pipe); `swift build`/`swift test`/conformance still **deferred** (no `swiftc` on this host); Windows loader fail-closed; iOS links the static slice directly (`#if os(iOS)`) — see [`swift/README.md`](swift/README.md). |
+| `kotlin` | ✅ | Desktop: JNA (+ gson in the runner), offline embeddable compiler; plain-`main` test harness. Android: `wrappers/kotlin/android` Gradle library over the JNI bridge (`core/src/jni_bridge.rs`); `sampleAndroidKotlinTest` builds a debug APK on this host (`jniLibs/arm64-v8a/libkylinkeystore.so` verified); on-device run deferred. |
+| `dart` | ✅ | `dart:ffi` + `package:ffi`; `dart test` suite (12 tests). Mobile resolution (iOS process image / Android `libkylinkeystore.so`) plus the `wrappers/dart/flutter` plugin and the two Flutter samples — `flutter analyze` clean; APK/device run deferred. |
 
 ## Rust
 
@@ -159,6 +159,26 @@ val signingKey = stored.expose()   // the only reader
 The same JNA binding shape as Java with an idiomatic top-level API;
 `toString()` renders `****`.
 
+### Android
+
+`wrappers/kotlin/android` is a Gradle library (`ai.kylinlab.kylinkeystore`)
+that talks to the core through JNI instead of JNA (JNA is not available on
+Android):
+
+```kotlin
+KylinKeystore.initialize(context)        // once, before any operation
+set("appid.secretid", secret)
+val stored = get("appid.secretid")       // KylinKeystoreException(code = "not_found")
+val signingKey = stored.expose()
+```
+
+`initialize` also bootstraps `ndk-context` through the Android keystore store
+(`io.crates.keyring.Keyring.initializeNdkContext`), which the core needs to
+reach `AndroidKeyStore`. Exceptions carry `(numericCode, op, detail)`; nothing
+returns a plaintext value except `expose()`. The native library
+`libkylinkeystore.so` must be staged into the consuming app's
+`jniLibs/arm64-v8a` (see `examples/samples/sampleAndroidKotlinTest`).
+
 ## C++
 
 Header-only `kylinkeystore.hpp` — includes, links nothing, resolves and loads
@@ -200,6 +220,14 @@ try {
 `dart:ffi` at runtime (+ `package:ffi` for pointer helpers); `toString()`
 renders `****`.
 
+On mobile the loader differs: iOS links the static slice into the app binary and
+resolves symbols from `DynamicLibrary.process()`; Android opens the packaged
+`libkylinkeystore.so` from `jniLibs/arm64-v8a`. The `wrappers/dart/flutter`
+plugin stages the Android slice and initialises `ndk-context` at
+engine attach, and links the iOS slice with `-force_load`. See
+`wrappers/dart/flutter/README.md` and `examples/samples/sampleAndroidDartTest` /
+`sampleIOSDartTest`.
+
 ## Swift
 
 ```swift
@@ -214,7 +242,10 @@ A pure-Swift SPM package that loads the core at runtime (`dlopen`/`dlsym` on
 macOS/Linux). Sources, XCTest suite, and the conformance runner are delivered;
 **`swift build` / `swift test` are deferred** (no Swift toolchain on the
 Windows dev host) and the Windows runtime loader is a deliberate fail-closed
-stub — see [`swift/README.md`](swift/README.md).
+stub. On iOS the package takes the `#if os(iOS)` path: the core is a static
+slice linked into the app, so the six C-ABI functions resolve directly
+(declared through the app's bridging header) — no `dlopen`, which iOS apps
+cannot use for a bundled library. See [`swift/README.md`](swift/README.md).
 
 ## Library resolution
 
@@ -234,6 +265,11 @@ section above), so every Unix build keeps working without configuration.
 
 The Rust facade is different by design: it links the `kylinkeystore` core crate
 directly, so there is no shared library and no resolution step.
+
+On mobile there is no loader search path to rely on: iOS resolves against the
+process image (the slice is static, linked into the app), and Android opens the
+APK-packaged `libkylinkeystore.so` by name. Both are out-of-tree additions to the
+contract above — desktop resolution is unchanged.
 
 ## Shared guard order
 
@@ -259,6 +295,11 @@ python -m unittest discover -s wrappers/python  # Python wrapper tests
 cd wrappers/dart && dart test                   # Dart wrapper tests
 cd wrappers/node && npm run build && npm test   # Node addon build + tests
 cd wrappers/js-lite && npm test                 # Web binding tests (set KYLINKEYSTORE_WASM)
+
+# Mobile bindings (host-gated; see each sample's build.json for the blocker).
+cd wrappers/dart/flutter && flutter analyze
+cd examples/samples/sampleAndroidDartTest && flutter analyze && flutter test
+cd examples/samples/sampleIOSDartTest && flutter analyze
 
 # Cross-language gate: builds the core, then drives every registered runner.
 python test/runners/conformance.py --lang rust --lang go --lang python \
