@@ -14,3 +14,8 @@ steps:
         echo "USER=$(id -un)"
         uname -a
         cat /etc/os-release 2>/dev/null | head -2
+        echo "--- go provisioning probe ---"
+        apt-cache policy golang-go 2>/dev/null | head -4
+        ls -ld /usr/local/go /opt/go /snap/go 2>/dev/null
+        curl -sS -m 15 -o /dev/null -w 'go.dev HTTP %{http_code}\n' https://go.dev/dl/ || true
+        curl -sS -m 15 -o /dev/null -w 'proxy.golang.org HTTP %{http_code}\n' https://proxy.golang.org/ || true
