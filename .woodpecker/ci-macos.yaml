@@ -15,7 +15,8 @@ steps:
         echo "id-un=$(id -un) uid=$(id -u)"
         echo "HOME=$HOME"
         echo "REAL_HOME=$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')"
-        echo "TMPDIR=${TMPDIR:-<unset>}"
+        echo "TMPDIR_UNSET=$([ -z "$TMPDIR" ] && echo yes || echo no)"
+        echo "TMPDIR_VALUE=$TMPDIR"
         echo "console_user=$(stat -f '%Su' /dev/console 2>/dev/null)"
         echo "session_type=$(python3 -c 'import os; print(os.environ.get("XPC_SERVICE_NAME",""), os.environ.get("SSH_CONNECTION",""), os.environ.get("TERM_PROGRAM",""))')"
         echo "launchctl_manager=$(launchctl managername 2>/dev/null)"
@@ -24,7 +25,7 @@ steps:
         echo "list_out=$(security list-keychains -d user 2>&1; echo rc=$?)"
         echo "login_kc_exists=$([ -e "$HOME/Library/Keychains/login.keychain-db" ] && echo yes || echo no)"
         echo "=== probe per location ==="
-        for LOC in "/tmp" "$HOME/Library/Keychains" "${TMPDIR:-/tmp}"; do
+        for LOC in "/tmp" "$HOME/Library/Keychains" "$TMPDIR"; do
           [ -d "$LOC" ] || { echo "[$LOC] absent"; continue; }
           KC="$LOC/kylin-diag-$RANDOM.keychain-db"
           PASS="$(uuidgen)"
