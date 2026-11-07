@@ -1,0 +1,60 @@
+# probe-e2e23-ios-sim.yaml — THROWAWAY probe workflow (branch probe/e2e23-ios-sim only).
+#
+# Purpose: establish whether the darwin/amd64 agent (kylin-mac) can boot an iOS
+# simulator and run `sampleIOSSwiftTest` / `sampleIOSDartTest`. Never merged.
+labels: { platform: darwin/amd64 }
+when:
+  event: [ manual ]
+steps:
+  - name: probe
+    image: bash
+    environment:
+      PRODUCT: kylinkeystore
+      SCRIPT: scripts/build.py
+    commands:
+      - |
+        echo "== host"; uname -a; sw_vers -productVersion
+      - |
+        echo "== xcode"; xcodebuild -version || true; xcode-select -p || true
+      - |
+        echo "== tools"; for t in xcodegen pod flutter dart xcrun; do printf '%s -> ' "$t"; command -v "$t" || echo ABSENT; done
+      - |
+        echo "== runtimes"; xcrun simctl list runtimes || true
+      - |
+        echo "== devices"; xcrun simctl list devices available || true
+      - |
+        echo "== devicetypes"; xcrun simctl list devicetypes | grep -i iphone | head -5 || true
+      - |
+        echo "== staged slice"; ls -la build/ios-arm64/release/stage/core/lib 2>/dev/null || echo "no staged ios slice"
+      - |
+        echo "== stage"; if [ -f build/ios-arm64/release/stage/core/lib/libkylinkeystore.a ]; then bash examples/samples/sampleIOSSwiftTest/stage.sh || echo "stage.sh failed"; else echo "stage skipped (no slice)"; fi
+      - |
+        echo "== project"; ls -la examples/samples/sampleIOSSwiftTest | head -20; ls -d examples/samples/sampleIOSSwiftTest/*.xcodeproj 2>/dev/null || echo "no xcodeproj"
+      - |
+        echo "== flutter sample"; ls -la examples/samples/sampleIOSDartTest | head -10
+      - |
+        echo "== boot"; UDID=$(xcrun simctl list devices available | grep -m1 'iPhone' | sed -E 's/.*\(([0-9A-Fa-f-]{36})\).*/\1/'); echo "udid=$UDID"; if [ -n "$UDID" ]; then xcrun simctl boot "$UDID" || true; xcrun simctl bootstatus "$UDID" -b || true; fi; xcrun simctl list devices | grep -i booted || echo "none booted"
+      - |
+        echo "== build app"; if [ -d examples/samples/sampleIOSSwiftTest/sampleIOSSwiftTest.xcodeproj ]; then xcodebuild -project examples/samples/sampleIOSSwiftTest/sampleIOSSwiftTest.xcodeproj -scheme sampleIOSSwiftTest -sdk iphonesimulator -destination "platform=iOS Simulator,id=$UDID" -configuration Debug -derivedDataPath "${TMPDIR:-/tmp}/kk-ios-dd" build 2>&1 | tail -40 || echo "xcodebuild failed"; else echo "build skipped (no xcodeproj)"; fi
+      - |
+        echo "== app"; ls -d "${TMPDIR:-/tmp}"/kk-ios-dd/Build/Products/Debug-iphonesimulator/*.app 2>/dev/null || echo "no .app"
+      - |
+        echo "== install+launch"; APP=$(ls -d "${TMPDIR:-/tmp}"/kk-ios-dd/Build/Products/Debug-iphonesimulator/*.app 2>/dev/null | head -1); if [ -n "$APP" ]; then xcrun simctl install "$UDID" "$APP" && xcrun simctl launch "$UDID" ai.kylinlab.sampleiosswifttest || echo "install/launch failed"; sleep 8; xcrun simctl spawn "$UDID" log show --last 30s --predicate 'process == "sampleIOSSwiftTest"' 2>&1 | tail -25 || true; else echo "install skipped"; fi
+      - |
+        echo "== screenshot"; xcrun simctl io "$UDID" screenshot "${TMPDIR:-/tmp}/kk-ios-shot.png" 2>&1 || true; ls -la "${TMPDIR:-/tmp}/kk-ios-shot.png" 2>/dev/null || true
+      - |
+        echo "== self-test reachability"; echo "UI-only: the E2E-23 button needs a UI driver (no XCUITest target in the sample)"
+      - |
+        echo "== build ios slice"; python3 scripts/build.py build --platform ios-arm64 --lang rust --allow-cross --strict 2>&1 | tail -30 || echo "ios slice build failed"
+      - |
+        echo "== xcframework"; ls -la build/ios-arm64/release/stage/core/lib 2>/dev/null; xcrun --sdk iphonesimulator --show-sdk-path 2>&1 || true
+      - |
+        echo "== stage flutter framework"; rm -rf wrappers/dart/flutter/ios/Frameworks; mkdir -p wrappers/dart/flutter/ios/Frameworks; cp -R build/ios-arm64/release/stage/core/lib/KylinKeystore.xcframework wrappers/dart/flutter/ios/Frameworks/ && ls -la wrappers/dart/flutter/ios/Frameworks || echo "stage failed"
+      - |
+        echo "== flutter ios e2e"; cd examples/samples/sampleIOSDartTest; flutter pub get 2>&1 | tail -5; flutter test integration_test/mobile_smoke_test.dart -d "iPhone 17" 2>&1 | tail -45 || echo "flutter ios e2e failed"
+      - |
+        echo "== swift sample generate"; cd "$CI_WORKSPACE"; bash examples/samples/sampleIOSSwiftTest/stage.sh || echo "stage.sh failed"; ls -d examples/samples/sampleIOSSwiftTest/*.xcodeproj 2>/dev/null || echo "no xcodeproj"
+      - |
+        echo "== swift sample build"; cd "$CI_WORKSPACE"; xcodebuild -project examples/samples/sampleIOSSwiftTest/sampleIOSSwiftTest.xcodeproj -scheme sampleIOSSwiftTest -sdk iphonesimulator -destination "platform=iOS Simulator,id=$UDID" -configuration Debug -derivedDataPath "${TMPDIR:-/tmp}/kk-ios-dd" build 2>&1 | tail -30 || echo "xcodebuild failed"
+      - |
+        echo "== swift sample launch"; APP=$(ls -d "${TMPDIR:-/tmp}"/kk-ios-dd/Build/Products/Debug-iphonesimulator/*.app 2>/dev/null | head -1); if [ -n "$APP" ]; then xcrun simctl install "$UDID" "$APP" && xcrun simctl launch "$UDID" ai.kylinlab.sampleiosswifttest || echo "install/launch failed"; sleep 6; xcrun simctl io "$UDID" screenshot "${TMPDIR:-/tmp}/kk-ios-swift.png" 2>&1 | tail -2; else echo "launch skipped"; fi
