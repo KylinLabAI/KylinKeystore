@@ -140,15 +140,35 @@ BINDING_SCOPE = ("wrappers",)
 SOURCE_ONLY_LANGS = {}
 
 # U-4 release completeness gate: the exact KylinArtifacts slots that one complete
-# release must contain. 5 native core slices + 9 compiler-free thin wrappers + 1
+# release must contain. 7 native core slices + 9 compiler-free thin wrappers + 1
 # platform-bound wrapper (js-lite is compiler-free from the consumer's side: its
 # wasm module is prebuilt in the package; arkts ships a prebuilt NAPI module because
 # ArkTS cannot compile native glue at app-build time).
+# `ios-arm64` / `android-arm64` are core SLICES, not wrapper assets: every mobile
+# wrapper stays one thin `<language>-any` file (PackageConfig §2.2.1), and the
+# platform-bound exception is already taken by `arkts-ohos-arm64`. The mobile
+# packaging each of those three wrappers must carry is asserted by
+# MOBILE_WRAPPER_MARKERS (OD-1 / plan §6 Phase 6).
 EXPECTED_RELEASE_SLOTS = (
-    "darwin-x64", "darwin-arm64", "linux-x64", "windows-x64", "ohos-arm64",
+    "darwin-x64", "darwin-arm64", "linux-x64", "windows-x64",
+    "ios-arm64", "android-arm64", "ohos-arm64",
     "cplusplus-any", "python-any", "go-any", "swift-any", "dart-any",
     "js-any", "jslite-any", "java-any", "kotlin-any", "arkts-ohos-arm64",
 )
+
+# OD-1 / plan §6 Phase 6: the "3 mobile wrappers" are Swift (iOS), Kotlin
+# (Android) and Dart (iOS+Android). Each ships as its language's ONE thin
+# `-any` asset, so the mobile claim is a CONTENT contract on that tarball --
+# never a second per-platform slot (PackageConfig §2.2.1). The marker is the
+# mobile packaging the asset must physically carry.
+# Each entry is (member, required substring or None). The Swift row needs the
+# substring check too: the same source serves macOS AND iOS, so "the file exists"
+# alone would still ship a package whose iOS static-link branch was deleted.
+MOBILE_WRAPPER_MARKERS = {
+    "swift": (("Sources/KylinKeystore/KylinKeystore.swift", "#if os(iOS)"),),
+    "kotlin": (("android/build.gradle", None),),
+    "dart": (("flutter/pubspec.yaml", None),),
+}
 
 # Phase 6 sample gate: the plan §3.2 proof matrix, one entry per (platform,
 # language) cell that must have an `examples/samples/sample*/build.json`.
@@ -1968,12 +1988,18 @@ def _assert_sample_matrix(samples_dir=None):
 
 
 def _assert_release_integrity(publishable, version):
-    """Phase 6 / R13: sidecar and in-package metadata gate (publish-side E2E-20).
+    """Phase 6 / R13: sidecar, in-package metadata and mobile-wrapper gate (publish-side E2E-20).
 
     A hand-gather or a download-merge can drop the `.sha256` companion (the
     darwin-arm64 defect) or repack a tarball with the wrong product/version/
     platform. Either would reach the store while the run stays green, so both
     fail before the network boundary.
+
+    OD-1: the three mobile wrappers (`swift`/`kotlin`/`dart` `-any` assets) are
+    release artifacts only if their tarball actually carries the mobile
+    packaging. The slot existing is not the claim; the CONTENT is, so a wrapper
+    staged from a tree that lost its `android/` or `flutter/` subtree fails here
+    rather than shipping as "mobile".
     """
     failures = []
     for asset, m in publishable:
@@ -1987,6 +2013,19 @@ def _assert_release_integrity(publishable, version):
             with tarfile.open(asset, "r:gz") as bundle:
                 meta = json.loads(
                     bundle.extractfile(PRODUCT + ".json").read().decode("utf-8"))
+                members = set(bundle.getnames())
+                markers = (MOBILE_WRAPPER_MARKERS.get(m.group("language"))
+                           if m.group("platform") == "any" else None)
+                mobile_failures = []
+                for member, needle in markers or ():
+                    if member not in members:
+                        mobile_failures.append("missing " + member)
+                        continue
+                    if needle is None:
+                        continue
+                    body = bundle.extractfile(member).read().decode("utf-8", "replace")
+                    if needle not in body:
+                        mobile_failures.append("%s lacks %r" % (member, needle))
         except (tarfile.TarError, KeyError, AttributeError, ValueError) as exc:
             failures.append("%s: no readable %s (%s)"
                             % (asset.name, PRODUCT + ".json", exc))
@@ -1999,6 +2038,11 @@ def _assert_release_integrity(publishable, version):
         if platform not in (meta.get("platforms") or []):
             failures.append("%s: metadata platforms %r do not include %r"
                             % (asset.name, meta.get("platforms"), platform))
+        if mobile_failures:
+            failures.append(
+                "%s: mobile wrapper is missing its packaging (%s) — the plan §6 Phase 6 "
+                "mobile packaging must ride INSIDE the language's single `-any` asset "
+                "(PackageConfig §2.2.1)" % (asset.name, "; ".join(mobile_failures)))
     if failures:
         fail("release integrity gate FAILED: " + "; ".join(failures))
     log("  release integrity: %d asset(s) carry a matching sidecar + metadata"
