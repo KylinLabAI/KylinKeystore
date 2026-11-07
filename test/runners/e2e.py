@@ -636,7 +636,9 @@ def native_symbols(library: Path) -> set[str]:
         text = result.stdout
         if result.returncode != 0:
             raise RuntimeError("nm failed: %s" % _short(result))
-    return set(re.findall(r"\bkylinkeystore_[A-Za-z0-9_]+\b", text))
+    # Mach-O prefixes C symbols with `_`, so a leading `\b` would reject every
+    # symbol on macOS; only disallow an alphanumeric prefix instead.
+    return set(re.findall(r"(?<![A-Za-z0-9])kylinkeystore_[A-Za-z0-9_]+\b", text))
 
 
 def symbol_parity(library: Path) -> tuple[str, str]:
@@ -792,13 +794,13 @@ def go_fail_closed_no_cgo(namespace: str, run_id: str) -> tuple[str, str]:
             "\tks \"gitee.com/KylinLab/KylinKeystore/wrappers/go/kylinkeystore\"\n"
             ")\n\n"
             "func main() {\n"
-            "\tif _, err := ks.Get(%r); err != nil {\n"
+            "\tif _, err := ks.Get(%s); err != nil {\n"
             "\t\tfmt.Print(err)\n"
             "\t\treturn\n"
             "\t}\n"
             "\tfmt.Print(\"unexpected success\")\n"
             "\tos.Exit(1)\n"
-            "}\n" % ("%s.e2e21.%s" % (namespace, run_id)),
+            "}\n" % json.dumps("%s.e2e21.%s" % (namespace, run_id)),
             encoding="utf-8")
         env = os.environ.copy()
         env["CGO_ENABLED"] = "0"
