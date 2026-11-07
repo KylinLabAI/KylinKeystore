@@ -252,7 +252,7 @@ def _override_jar(env: dict[str, str], patterns: list[str]) -> Path | None:
     """
     override = env.get("KYLINKEYSTORE_EXTRA_JARS", "")
     for part in override.split(os.pathsep):
-        if part and any(fnmatch(Path(part).name, p) for p in patterns):
+        if part and any(fnmatch.fnmatch(Path(part).name, p) for p in patterns):
             candidate = Path(part)
             if candidate.is_file():
                 return candidate
@@ -272,7 +272,7 @@ def _find_jar(
     substring (e.g. `org.jetbrains`)."""
     override = env.get("KYLINKEYSTORE_EXTRA_JARS", "")
     for part in override.split(os.pathsep):
-        if part and any(fnmatch(Path(part).name, p) for p in patterns):
+        if part and any(fnmatch.fnmatch(Path(part).name, p) for p in patterns):
             candidate = Path(part)
             if candidate.is_file():
                 return candidate

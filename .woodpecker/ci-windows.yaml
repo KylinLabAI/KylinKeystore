@@ -122,6 +122,33 @@ steps:
       - python %SCRIPT% build --platform ohos-arm64 --lang rust,arkts --version "%TAG%" --allow-cross --strict
       - python %SCRIPT% package --platform ohos-arm64 --version "%TAG%" --allow-cross --strict
       - dir build\dist
+      # ── JVM conformance jars (java + kotlin rows of the interop matrix) ─────
+      # test/runners/conformance.py resolves JNA/gson and the
+      # kotlin-compiler-embeddable runtime closure ONLY from ~/.m2, ~/.gradle
+      # or `KYLINKEYSTORE_EXTRA_JARS` — and the local backend runs this step
+      # with a per-pipeline HOME, so the agent's own caches are not a reliable
+      # search root. Provision the same pinned set the GitHub workflow uses.
+      # The download is skipped per-file when it already exists in %TEMP%, and
+      # the printed list is read back into an env var (`set` persists across the
+      # commands of one step, which the local backend runs as ONE .cmd file).
+      - python -c "import pathlib,urllib.request,os; d=pathlib.Path(os.environ['TEMP'])/'kylin-ci-jars'; d.mkdir(parents=True,exist_ok=True); urls=('https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-compiler-embeddable/2.2.20/kotlin-compiler-embeddable-2.2.20.jar','https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.2.20/kotlin-stdlib-2.2.20.jar','https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-reflect/2.2.0/kotlin-reflect-2.2.0.jar','https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-script-runtime/2.2.20/kotlin-script-runtime-2.2.20.jar','https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-daemon-embeddable/2.2.20/kotlin-daemon-embeddable-2.2.20.jar','https://repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.9.0/kotlinx-coroutines-core-jvm-1.9.0.jar','https://repo1.maven.org/maven2/org/jetbrains/annotations/23.0.0/annotations-23.0.0.jar','https://repo1.maven.org/maven2/org/jetbrains/intellij/deps/trove4j/1.0.20200330/trove4j-1.0.20200330.jar','https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.13.0/jna-5.13.0.jar','https://repo1.maven.org/maven2/com/google/code/gson/gson/2.10.1/gson-2.10.1.jar'); [urllib.request.urlretrieve(u,str(d/u.rsplit('/',1)[1])) for u in urls if not (d/u.rsplit('/',1)[1]).is_file()]; print(''.join(str(p)+';' for p in sorted(d.glob('*.jar'))) )" > "%TEMP%\kk-jars.txt"
+      - set /p KYLINKEYSTORE_EXTRA_JARS=<"%TEMP%\kk-jars.txt"
+      - python -c "import os; print('JVM conformance jars:', os.environ['KYLINKEYSTORE_EXTRA_JARS'].count(';'))"
+      # ── Web binding core slice for the interop matrix (plan §4.2) ──────────
+      # The js-lite runner binds its host imports to the native Node addon and
+      # loads the WASM core; `--platform any --lang js-lite` produces the module.
+      - rustup target add wasm32-unknown-unknown
+      - python %SCRIPT% build --platform any --lang js-lite --version "%TAG%" --strict
+      # ── Full cross-language interop matrix (plan §4.2 E2E-13) ──────────────
+      # Swift is the one registered language with no Windows desktop binding
+      # (its loader is dlopen-based; Apple/Linux only), so this agent runs the
+      # other nine. The result line is ASSERTED: `--strict` only rejects
+      # undocumented skips, and `e2e=E2E-13 result=pass` is what proves every
+      # runner started and every write/read pair agreed. `&` runs `type`
+      # unconditionally so a red run still prints its reason; `findstr` exits 1
+      # when the line is absent, and the generated .cmd aborts the step on it.
+      - python test\runners\e2e.py --lang rust,cpp,python,go,dart,node,js-lite,java,kotlin --mode packaged --no-build --case E2E-13 --strict > "%TEMP%\e2e13.txt" 2>&1 & type "%TEMP%\e2e13.txt"
+      - findstr /C:"e2e=E2E-13 result=pass" "%TEMP%\e2e13.txt"
       # Bridge push. The UNC prefix is assembled from a variable ON PURPOSE:
       # the rewrite happens BEFORE YAML parsing, inside the pipeline builder
       # (builder.go applies EnvVarSubst to the RAW file text), and drone/envsubst
