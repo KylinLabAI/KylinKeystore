@@ -7,7 +7,9 @@ does.
   one folder per language/platform entry. Desktop entries are built and accepted
   against the packaged core slice by `scripts/sample_runner.py`; the four mobile
   entries are GUI apps with an in-app self-test whose host blocker is recorded
-  in their `build.json` (no iOS/Android runtime on this dev host).
+  in their `build.json`. The iOS Dart sample's E2E-23 self-test is verified on
+  macOS with an iPhone simulator (see its README); Android runtime verification
+  needs an arm64 device/emulator.
 - `core_only_rust/` — the core crate used directly from Rust.
 - `go_with_cabi/` — the Go wrapper over the C ABI.
 

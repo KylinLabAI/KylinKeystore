@@ -5,6 +5,7 @@
   "form": "gui",
   "entry": "lib/main.dart",
   "deferred": {
-    "default": "requires macOS with Xcode and the iOS SDK. Stage the slice with `python3 scripts/build.py build --platform ios-arm64`, copy libkylinkeystore.a to wrappers/dart/flutter/ios/Frameworks/, then `flutter build ios`. No Xcode or iOS SDK exists on this host, and no simulator is booted by its verification."
-  }
+    "default": "`scripts/sample_runner.py` does not boot iOS simulators, so the sample is verified by hand on macOS (see `verified`)."
+  },
+  "verified": "macOS 26.5 SDK, iPhone 17 simulator: `flutter test integration_test -d \"iPhone 17\"` drives the in-app E2E-23 self-test and asserts `E2E-23 PASS 7/7` after staging `KylinKeystore.xcframework` into the plugin's `ios/Frameworks/`."
 }
