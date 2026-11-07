@@ -1,0 +1,22 @@
+name: probe-windows
+labels: { platform: windows/amd64 }
+when:
+  event: [ manual ]
+steps:
+  - name: probe
+    image: cmd
+    commands:
+      - cmd /c "where rustc & exit /b 0"
+      - cmd /c "where go & exit /b 0"
+      - cmd /c "where dart & exit /b 0"
+      - cmd /c "where node & exit /b 0"
+      - cmd /c "where npm & exit /b 0"
+      - cmd /c "where python & exit /b 0"
+      - cmd /c "where java & exit /b 0"
+      - cmd /c "where kotlinc & exit /b 0"
+      - cmd /c "where cl & exit /b 0"
+      - cmd /c "where clang++ & exit /b 0"
+      - cmd /c "where g++ & exit /b 0"
+      - cmd /c "where swift & exit /b 0"
+      - cmd /c "dir /b %USERPROFILE%\.m2\repository\net\java\dev\jna 2>nul & exit /b 0"
+      - cmd /c "echo HOME=%USERPROFILE%"

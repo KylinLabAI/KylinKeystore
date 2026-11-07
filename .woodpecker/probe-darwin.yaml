@@ -1,0 +1,17 @@
+name: probe-darwin
+labels: { platform: darwin/amd64 }
+when:
+  event: [ manual ]
+steps:
+  - name: probe
+    image: bash
+    commands:
+      - |
+        for t in swift xcodebuild go cargo dart node npm python3 java kotlinc git; do
+          if command -v "$t" >/dev/null 2>&1; then echo "TOOL $t=$(command -v "$t")"; else echo "TOOL $t=MISSING"; fi
+        done
+        echo "HOME=$HOME"
+        uname -m
+        sysctl -n machdep.cpu.brand_string 2>/dev/null
+        xcodebuild -version 2>/dev/null
+        swift --version 2>/dev/null

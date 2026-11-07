@@ -1,0 +1,16 @@
+name: probe-linux
+labels: { platform: linux/amd64 }
+when:
+  event: [ manual ]
+steps:
+  - name: probe
+    image: bash
+    commands:
+      - |
+        for t in dbus-run-session pass go cargo node npm python3 gcc tar curl git sudo apt-get; do
+          if command -v "$t" >/dev/null 2>&1; then echo "TOOL $t=$(command -v "$t")"; else echo "TOOL $t=MISSING"; fi
+        done
+        echo "HOME=$HOME"
+        echo "USER=$(id -un)"
+        uname -a
+        cat /etc/os-release 2>/dev/null | head -2
