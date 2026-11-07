@@ -1,49 +1,61 @@
-# THROWAWAY DIAGNOSTIC (branch probe/mac-keychain-direct-default only)
-# Purpose: prove WHY `security default-keychain -d user -s <path>` does not
-# persist for this agent session, so the exact keyring mechanism + required
-# secret can be reported instead of guessed. No builds, no samples.
+# THROWAWAY DIAGNOSTIC v2 (branch probe/mac-keychain-direct-default only)
+# Probe #1 result: uid=501 kylin, console_user=kylin, launchctl manager=Aqua,
+# but HOME is repointed to a per-pipeline temp dir -> `security default-keychain
+# -d user` fails with "A default keychain could not be found".
+# This run tests whether restoring HOME to the REAL account home makes the
+# user-domain default keychain resolvable AND writable (the exact lever the
+# `keyring` apple-native backend uses via SecKeychainCopyDomainDefault(User)),
+# and whether a positional-keychain-free read then works against a fresh
+# ephemeral keychain.
 labels: { platform: darwin/amd64 }
 when:
   event: [ tag, manual ]
   evaluate: '(RELEASE_TAG + CI_COMMIT_TAG) contains "-rc"'
 steps:
-  - name: kc-diag
+  - name: kc-diag2
     image: bash
     commands:
       - |
-        echo "=== identity ==="
+        REAL_HOME="$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')"
         echo "id-un=$(id -un) uid=$(id -u)"
-        echo "HOME=$HOME"
-        echo "REAL_HOME=$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')"
-        echo "TMPDIR_UNSET=$([ -z "$TMPDIR" ] && echo yes || echo no)"
-        echo "TMPDIR_VALUE=$TMPDIR"
-        echo "console_user=$(stat -f '%Su' /dev/console 2>/dev/null)"
-        echo "session_type=$(python3 -c 'import os; print(os.environ.get("XPC_SERVICE_NAME",""), os.environ.get("SSH_CONNECTION",""), os.environ.get("TERM_PROGRAM",""))')"
-        echo "launchctl_manager=$(launchctl managername 2>/dev/null)"
-        echo "=== before ==="
-        echo "def_rc_out=$(security default-keychain -d user 2>&1; echo rc=$?)"
-        echo "list_out=$(security list-keychains -d user 2>&1; echo rc=$?)"
-        echo "login_kc_exists=$([ -e "$HOME/Library/Keychains/login.keychain-db" ] && echo yes || echo no)"
-        echo "=== probe per location ==="
-        for LOC in "/tmp" "$HOME/Library/Keychains" "$TMPDIR"; do
-          [ -d "$LOC" ] || { echo "[$LOC] absent"; continue; }
-          KC="$LOC/kylin-diag-$RANDOM.keychain-db"
-          PASS="$(uuidgen)"
-          echo "[$LOC] create"
-          security create-keychain -p "$PASS" "$KC" </dev/null 2>&1; echo "  create_rc=$?"
-          security unlock-keychain -p "$PASS" "$KC" </dev/null 2>&1; echo "  unlock_rc=$?"
-          echo "  file_exists=$([ -e "$KC" ] && echo yes || echo no)"
-          security default-keychain -d user -s "$KC" </dev/null 2>&1; echo "  setdefault_rc=$?"
-          RB="$(security default-keychain -d user 2>&1)"
-          echo "  readback=[$RB]"
-          security list-keychains -d user -s "$KC" </dev/null 2>&1; echo "  setlist_rc=$?"
-          LB="$(security list-keychains -d user 2>&1)"
-          echo "  listreadback=[$(echo "$LB" | tr '\n' ' ')]"
-          echo "  add_rc=$(security add-generic-password -a p -s kylin-diag-probe -w p "$KC" </dev/null >/dev/null 2>&1; echo $?)"
-          echo "  find_rc=$(security find-generic-password -a p -s kylin-diag-probe "$KC" </dev/null >/dev/null 2>&1; echo $?)"
-          security delete-keychain "$KC" </dev/null >/dev/null 2>&1; echo "  del_rc=$?"
-        done
-        echo "=== after ==="
-        echo "def_after=[$(security default-keychain -d user 2>&1)]"
-        echo "list_after=[$(security list-keychains -d user 2>&1 | tr '\n' ' ')]"
+        echo "HOME_before=$HOME"
+        echo "REAL_HOME=$REAL_HOME"
+        echo "real_login_kc=$([ -e "$REAL_HOME/Library/Keychains/login.keychain-db" ] && echo yes || echo no)"
+        echo "real_lib_kc=$(ls -1 "$REAL_HOME/Library/Keychains" 2>/dev/null | tr '\n' ' ')"
+        echo "real_prefs=$(ls -1 "$REAL_HOME/Library/Preferences/com.apple.security.plist" 2>/dev/null || echo none)"
+        echo "=== A: default-keychain with repointed HOME ==="
+        echo "A_def=[$(security default-keychain -d user 2>&1)]"
+        echo "A_list=[$(security list-keychains -d user 2>&1 | tr '\n' ' ')]"
+        echo "A_prefs_dir_ls=$(ls -1 "$HOME/Library/Preferences" 2>/dev/null | tr '\n' ' ')"
+        echo "=== B: default-keychain with REAL HOME ==="
+        export HOME="$REAL_HOME"
+        echo "B_def=[$(security default-keychain -d user 2>&1)]"
+        echo "B_def_rc=$(security default-keychain -d user >/dev/null 2>&1; echo $?)"
+        echo "B_list=[$(security list-keychains -d user 2>&1 | tr '\n' ' ')]"
+        echo "=== C: ephemeral keychain under REAL HOME, set as user default ==="
+        KC="$REAL_HOME/Library/Keychains/kylin-diag-$RANDOM.keychain-db"
+        PASS="$(uuidgen)"
+        security create-keychain -p "$PASS" "$KC" </dev/null 2>&1; echo "C_create_rc=$?"
+        security unlock-keychain -p "$PASS" "$KC" </dev/null 2>&1; echo "C_unlock_rc=$?"
+        security default-keychain -d user -s "$KC" </dev/null 2>&1; echo "C_setdefault_rc=$?"
+        echo "C_def_readback=[$(security default-keychain -d user 2>&1)]"
+        security list-keychains -d user -s "$KC" </dev/null 2>&1; echo "C_setlist_rc=$?"
+        echo "C_list_readback=[$(security list-keychains -d user 2>&1 | tr '\n' ' ')]"
+        # NO positional keychain: this is exactly the keyring backend's path.
+        echo "C_add_default_rc=$(security add-generic-password -a p -s kylin-diag-probe -w p </dev/null >/dev/null 2>&1; echo $?)"
+        echo "C_find_default_rc=$(security find-generic-password -a p -s kylin-diag-probe </dev/null >/dev/null 2>&1; echo $?)"
+        echo "C_del_default_rc=$(security delete-generic-password -a p -s kylin-diag-probe </dev/null >/dev/null 2>&1; echo $?)"
+        echo "=== D: re-read default after a fresh security process ==="
+        echo "D_def=[$(security default-keychain -d user 2>&1)]"
+        echo "D_prefs_file=$(ls -l "$REAL_HOME/Library/Preferences/com.apple.security.plist" 2>/dev/null || echo none)"
+        echo "D_prefs_content=[$(plutil -p "$REAL_HOME/Library/Preferences/com.apple.security.plist" 2>/dev/null | tr '\n' ' ')]"
+        # Cleanup: restore a sane search list (real login keychain first), and
+        # delete the ephemeral keychain. Leave the DEFAULT as-originally-seen.
+        if [ -e "$REAL_HOME/Library/Keychains/login.keychain-db" ]; then
+          security list-keychains -d user -s "$REAL_HOME/Library/Keychains/login.keychain-db" </dev/null 2>&1 || true
+          security default-keychain -d user -s "$REAL_HOME/Library/Keychains/login.keychain-db" </dev/null 2>&1 || true
+        fi
+        security delete-keychain "$KC" </dev/null 2>&1; echo "cleanup_del_rc=$?"
+        echo "final_def=[$(security default-keychain -d user 2>&1)]"
+        echo "final_list=[$(security list-keychains -d user 2>&1 | tr '\n' ' ')]"
         echo "DONE"
