@@ -124,8 +124,10 @@ KYLINARTIFACTS_VERSION = os.environ.get("KYLINARTIFACTS_VERSION", "master").stri
 #   cpp    -> `cplusplus-any`   (asset token is `cplusplus`, never `c++`)
 #   node   -> `js-any`          (plain-JS npm package, not the `ts` dual target)
 #   js-lite -> `jslite-any`     (the package carries the compiled wasm module)
+#   arkts  -> `arkts-ohos-arm64` (platform-bound: a compiled NAPI module can only
+#             load on OHOS arm64, so this wrapper is staged on that one row)
 #   others -> `<lang>-any`
-LANGS = ("rust", "cpp", "python", "go", "swift", "dart", "node", "js-lite", "java", "kotlin", )
+LANGS = ("rust", "cpp", "python", "go", "swift", "dart", "node", "js-lite", "java", "kotlin", "arkts", )
 
 # Binding-coverage contract (scripts/audit_binding_coverage.py, run at authoring
 # time): the roots that hold ONE binding per language. Every detected language must
@@ -138,12 +140,14 @@ BINDING_SCOPE = ("wrappers",)
 SOURCE_ONLY_LANGS = {}
 
 # U-4 release completeness gate: the exact KylinArtifacts slots that one complete
-# release must contain. 4 native core slices + 9 compiler-free thin wrappers (js-lite
-# is compiler-free from the consumer's side: its wasm module is prebuilt in the package).
+# release must contain. 5 native core slices + 9 compiler-free thin wrappers + 1
+# platform-bound wrapper (js-lite is compiler-free from the consumer's side: its
+# wasm module is prebuilt in the package; arkts ships a prebuilt NAPI module because
+# ArkTS cannot compile native glue at app-build time).
 EXPECTED_RELEASE_SLOTS = (
-    "darwin-x64", "darwin-arm64", "linux-x64", "windows-x64",
+    "darwin-x64", "darwin-arm64", "linux-x64", "windows-x64", "ohos-arm64",
     "cplusplus-any", "python-any", "go-any", "swift-any", "dart-any",
-    "js-any", "jslite-any", "java-any", "kotlin-any",
+    "js-any", "jslite-any", "java-any", "kotlin-any", "arkts-ohos-arm64",
 )
 
 # ScriptContract §3.1: multi-language build order. The Rust core is the artifact
@@ -164,6 +168,7 @@ WRAPPER_TOKENS = {
     "js-lite": "jslite",
     "java": "java",
     "kotlin": "kotlin",
+    "arkts": "arkts",
 }
 
 # Languages `test/runners/conformance.py` drives (its `RUNNERS` table is the
@@ -183,6 +188,7 @@ CORE_TRIPLES = {
     "windows-x64": "x86_64-pc-windows-msvc",
     "ios-arm64": "aarch64-apple-ios",
     "android-arm64": "aarch64-linux-android",
+    "ohos-arm64": "aarch64-unknown-linux-ohos",
 }
 
 # The shared/static core library each platform slice ships. iOS has no
@@ -196,6 +202,7 @@ CORE_LIBS = {
     "windows-x64": ("kylinkeystore.dll", "kylinkeystore.lib"),
     "ios-arm64": ("libkylinkeystore.a", "libkylinkeystore.a"),
     "android-arm64": ("libkylinkeystore.so", "libkylinkeystore.a"),
+    "ohos-arm64": ("libkylinkeystore.so", "libkylinkeystore.a"),
 }
 
 # Slices that ship the static library only (no shared object).
@@ -208,7 +215,7 @@ STATIC_ONLY_SLICES = ("ios-arm64",)
 WRAPPER_IGNORE = (
     ".git", ".gitkeep", "build", "node_modules", ".dart_tool", "__pycache__",
     "target", ".gradle", ".swiftpm", ".build", "dist", ".venv", "*.pyc",
-    ".DS_Store", "Frameworks",
+    ".DS_Store", "Frameworks", "oh_modules", ".hvigor", ".cxx", "*.har", "*.hap",
 )
 
 
@@ -227,11 +234,11 @@ PLATFORM_SLUGS = (
 BUILD_STAGE_ONLY = ("wasm32", "ios-sim-x64", "ios-sim-arm64")
 
 # Engine §3 capability vs producible: HOST_MATRIX below is what a host family CAN
-# cross-compile; this repo only ever produces these slugs. KylinKeystore has no
-# mobile/ohos/wasm wrapper, so those slugs must die at ARGUMENT time with a
-# one-line reason instead of mid-build at a missing toolchain.
+# cross-compile; this repo only ever produces these slugs. Every slug that has a
+# wrapper (desktop, mobile, OHOS/ArkTS) is producible; the wasm32 and iOS-simulator
+# slugs stay build-time-only so they can never enter a release asset name.
 PRODUCIBLE_PLATFORMS = ("any", "darwin-x64", "darwin-arm64", "linux-x64", "windows-x64",
-                        "ios-arm64", "android-arm64")
+                        "ios-arm64", "android-arm64", "ohos-arm64")
 
 
 # Engine §3: host → target matrix (the SOLE authoritative matrix — "if any document
@@ -343,7 +350,6 @@ LANG_TOOL_PROBES = {
     "dart": ("dart", "flutter"),
     "node": ("node", "npm"),
     "js-lite": ("node", "npm", "cargo"),
-    "arkts": ("hvigorw", "ohpm"),
     "java": ("gradle", "gradlew", "javac", "mvn"),
     "kotlin": ("gradle", "gradlew", "kotlinc"),
 }
@@ -429,6 +435,11 @@ def run(cmd, cwd=None, check=True, env=None, display=None):
 
 
 def toolchain_present(lang):
+    # ArkTS has no PATH-installable compiler: its native glue is compiled by the
+    # OHOS NDK clang discovered from the DevEco environment, so the generic probe
+    # table (which only checks PATH) cannot answer for it.
+    if lang == "arkts":
+        return _ohos_clang() is not None
     probes = LANG_TOOL_PROBES.get(lang, ())
     return any(shutil.which(tool) for tool in probes)
 
@@ -808,8 +819,70 @@ def _host_ndk_tag():
             "windows": "windows-x86_64"}[host_key()]
 
 
+def _ohos_ndk():
+    """The OHOS NDK root (`.../native`), discovered from the DevEco conventions.
+
+    `OHOS_SDK_ROOT` usually points at the SDK container; `DEVECO_SDK_HOME` at
+    `.../sdk`; the NDK itself is always `<root>/native` (with `llvm/` and
+    `sysroot/`). Also accepted: a variable that already names `native`.
+    """
+    bases = []
+    for key in ("OHOS_NDK_HOME", "OHOS_SDK_ROOT", "DEVECO_SDK_HOME",
+                "DevEcoSdkRoot", "DevEcoRoot"):
+        value = os.environ.get(key, "").strip()
+        if value:
+            bases.append(Path(value))
+    for base in bases:
+        for candidate in (base, base / "native", base / "openharmony" / "native",
+                          base / "default" / "openharmony" / "native",
+                          base / "sdk" / "default" / "openharmony" / "native"):
+            if ((candidate / "llvm" / "bin").is_dir()
+                    and (candidate / "sysroot").is_dir()):
+                return candidate
+    return None
+
+
+def _ohos_clang():
+    """The OHOS arm64 clang driver from the NDK, or None when unavailable.
+
+    Windows ships the driver as an extension-less shell script plus a `.cmd`
+    shim; cargo can exec the shim but not the script (os error 193), so the
+    shim is preferred there (same rule as the Android NDK linker below).
+    """
+    ndk = _ohos_ndk()
+    if ndk is None:
+        return None
+    base = ndk / "llvm" / "bin" / "aarch64-unknown-linux-ohos-clang"
+    candidates = ([base.with_name(base.name + ".cmd"), base]
+                  if host_key() == "windows" else [base])
+    return next((c for c in candidates if c.is_file()), None)
+
+
+def ohos_ndk_libdir(ndk):
+    """The arm64 sysroot library directory (libasset_ndk.z.so, libace_napi.z.so, libc.so)."""
+    return ndk / "sysroot" / "usr" / "lib" / "aarch64-linux-ohos"
+
+
 def mobile_toolchain_env(platform_slug):
     """Extra cargo environment for one mobile slice; fail closed with the exact blocker."""
+    if platform_slug == "ohos-arm64":
+        ndk = _ohos_ndk()
+        if ndk is None:
+            fail("ohos-arm64 needs the OHOS NDK: set OHOS_SDK_ROOT (or DEVECO_SDK_HOME / "
+                 "DevEcoRoot) to the DevEco SDK whose `<sdk>/native` holds llvm/ + sysroot/, "
+                 "and install the `aarch64-unknown-linux-ohos` rust target")
+        linker = _ohos_clang()
+        if linker is None:
+            fail("OHOS NDK linker not found under %s (expected llvm/bin/"
+                 "aarch64-unknown-linux-ohos-clang)" % (ndk / "llvm" / "bin"))
+        # The rust target's `target_os` is "linux", so every desktop-only code path
+        # is gated on `target_env = "ohos"` (core/src/backend.rs) — the linker and
+        # the sysroot search path are the whole cross-compile environment.
+        return {
+            "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_LINKER": str(linker),
+            "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_RUSTFLAGS":
+                "-L native=%s" % ohos_ndk_libdir(ndk),
+        }
     if platform_slug == "android-arm64":
         ndk = _android_ndk()
         if ndk is None:
@@ -984,6 +1057,67 @@ def stage_core_slice(root, platform_slug, config, version):
             for sub in ("include", "lib"):
                 tf.add(str(staging / sub), arcname=sub, recursive=True)
             tf.add(str(staging / (PRODUCT + ".json")), arcname=PRODUCT + ".json")
+    else:
+        log("  [dry-run] would archive " + str(archive))
+    _sha256_sidecar(archive)
+    log("  -> " + archive.name)
+
+
+def stage_wrapper_arkts(root, version, config):
+    """Stage `arkts-ohos-arm64`: the NAPI module + `.ets` facade + har project.
+
+    ArkTS cannot compile native glue at app-build time, so this is the one
+    platform-bound wrapper: the package carries a prebuilt
+    `libs/arm64-v8a/libkylinkeystore_arkts.so` whose only dependency is the
+    `libkylinkeystore.so` from the matching ohos-arm64 CORE SLICE (never copied
+    into the wrapper itself — the wrapper stays thin, SDK architecture §2).
+    """
+    token = WRAPPER_TOKENS["arkts"]
+    wrapper = REPO_ROOT / "wrappers" / "arkts"
+    if not wrapper.is_dir():
+        fail("wrapper source tree missing: %s" % wrapper)
+    ndk = _ohos_ndk()
+    clang = _ohos_clang()
+    if ndk is None or clang is None:
+        fail("arkts-ohos-arm64 needs the OHOS NDK: set OHOS_SDK_ROOT (or DEVECO_SDK_HOME / "
+             "DevEcoRoot) so that `<sdk>/native/llvm/bin/aarch64-unknown-linux-ohos-clang` exists")
+    library = core_library(root, "ohos-arm64", config)
+    if library is None or not library.is_file():
+        log("  core library for ohos-arm64 missing; building it for the NAPI link")
+        build_core(root, "ohos-arm64", config)
+        library = core_library(root, "ohos-arm64", config)
+    if not library.is_file():
+        fail("arkts-ohos-arm64 links against the ohos-arm64 core: %s is missing — run "
+             "`build --platform ohos-arm64 --lang rust` first" % library)
+    staging = root / "stage" / token
+    rmtree(staging)
+    copy_tree(wrapper, staging, ignore=shutil.ignore_patterns(*WRAPPER_IGNORE))
+    copy2(REPO_ROOT / "core" / "include" / "kylinkeystore.h",
+          staging / "include" / "kylinkeystore.h")
+    module = staging / "libs" / "arm64-v8a" / "libkylinkeystore_arkts.so"
+    sysroot = ndk / "sysroot"
+    opt = "-O2" if _profile_for(config) == "release" else "-O0"
+    cmd = [
+        str(clang), "-shared", "-fPIC", opt, "-std=c99",
+        "--sysroot=" + str(sysroot),
+        "-I", str(sysroot / "usr" / "include"),
+        "-I", str(REPO_ROOT / "core" / "include"),
+        "-L", str(library.parent), "-lkylinkeystore",
+        "-L", str(ohos_ndk_libdir(ndk)), "-lace_napi.z",
+        "-o", str(module),
+        str(wrapper / "napi" / "kylinkeystore_napi.c"),
+    ]
+    if not DRY_RUN:
+        module.parent.mkdir(parents=True, exist_ok=True)
+    run(cmd, cwd=REPO_ROOT)
+    if not DRY_RUN and not module.is_file():
+        fail("arkts-ohos-arm64: the NDK clang produced no %s" % module)
+    write_product_metadata(staging, "ohos-arm64", version)
+    archive = root / "pkg" / asset_name(version, "ohos-arm64", ".tar.gz", language=token)
+    if not DRY_RUN:
+        with tarfile.open(str(archive), "w:gz") as tf:
+            for child in sorted(staging.iterdir()):
+                tf.add(str(child), arcname=child.name, recursive=True)
     else:
         log("  [dry-run] would archive " + str(archive))
     _sha256_sidecar(archive)
@@ -1178,6 +1312,15 @@ def run_step(lang, phase, root, platform_slug, config, version="", strict=False)
             stage_core_slice(root, platform_slug, config, version)
             return
         if lang in WRAPPER_TOKENS:
+            if lang == "arkts":
+                # Platform-bound: a .so built for one OS/arch cannot be an `-any`
+                # asset, so the ArkTS wrapper is staged on its own platform row.
+                if platform_slug != "ohos-arm64":
+                    log("  skip [arkts]: `arkts-ohos-arm64` is platform-bound; stage it with "
+                        "`build --platform ohos-arm64 --lang arkts`")
+                    return
+                stage_wrapper_arkts(root, version, config)
+                return
             if platform_slug != "any":
                 log("  skip [%s]: `-any` wrappers are platform-independent and are staged by "
                     "`build --platform any --lang %s`" % (lang, lang))
@@ -1202,6 +1345,9 @@ def run_step(lang, phase, root, platform_slug, config, version="", strict=False)
             test_swift(root, platform_slug, config, strict)
         elif lang in ("cpp", "java", "kotlin"):
             log("  %s: no standalone unit suite — covered by the conformance runner" % lang)
+        elif lang == "arkts":
+            log("  arkts: no host-side suite — the .ets binding + NAPI module are exercised "
+                "on an OHOS device/emulator (E2E-23, see wrappers/arkts/README.md)")
         else:
             fail("no test recipe for --lang %s (ScriptContract §3.1)" % lang)
         return

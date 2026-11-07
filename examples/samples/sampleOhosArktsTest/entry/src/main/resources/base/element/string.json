@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "KylinKeystore OHOS ArkTS sample"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "KylinKeystore OHOS ArkTS sample"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "KylinKeystore"
+    }
+  ]
+}
