@@ -294,13 +294,38 @@ def find_jna() -> Path:
 
 
 def kotlin_jars() -> dict:
-    """The offline Kotlin compiler/runtime set (same artifacts build.py uses)."""
+    """The offline Kotlin compiler/runtime set (same artifacts build.py uses).
+
+    `KOTLIN_LIBS` points at a directory of jars (a CI runner uses the downloaded
+    compiler distribution's `lib/`), otherwise the local Maven/Gradle caches are
+    searched.
+    """
+    libs = os.environ.get("KOTLIN_LIBS")
+    if libs:
+        root = Path(libs)
+        names = {
+            "compiler": "kotlin-compiler",
+            "stdlib": "kotlin-stdlib",
+            "reflect": "kotlin-reflect",
+            "script_runtime": "kotlin-script-runtime",
+            "daemon": "kotlin-daemon-embeddable",
+            "coroutines": "kotlinx-coroutines-core-jvm",
+            "trove4j": "trove4j",
+            "annotations": "annotations",
+        }
+        found = {}
+        for key, prefix in names.items():
+            matches = sorted(root.glob(prefix + "*.jar"))
+            if not matches:
+                fail("KOTLIN_LIBS=%s has no %s*.jar" % (root, prefix))
+            found[key] = matches[-1]
+        return found
 
     def pick(name, *patterns):
         found = _newest(*patterns)
         if found is None:
             fail("Kotlin artifact '%s' not found in ~/.m2 or ~/.gradle; "
-                 "install it or set KOTLIN_LIBS to a path-separated jar list" % name)
+                 "install it or set KOTLIN_LIBS to the compiler's lib/ directory" % name)
         return found
 
     return {
@@ -529,13 +554,9 @@ def accept(sample: str) -> bool:
               sorted(bad)))
 
     # 2) wrong KYLINKEYSTORE_LIB -> 2 (Rust links the core crate statically;
-    #    Go's non-Windows pure-Go fallback is R5 — deferred until that policy
-    #    is decided, never silently counted as green).
+    #    every other binding fails closed — R5 removed the Go pure-Go fallback).
     if runner.get("statically_linked"):
         record("wrong-lib exit 2", True, "not applicable: statically linked")
-    elif language == "go" and sys.platform != "win32":
-        log("  [defer] wrong-lib exit 2 — R5: the pure-Go fallback still loads "
-            "(see plan §7 R5); not proven, not counted as green")
     else:
         bad = wrong_lib_env(core, out)
         completed = _run_ok(runner, ["--backend"], env=bad)
@@ -623,7 +644,7 @@ def cmd_accept(args) -> int:
     return 0 if ok else 1
 
 
-def cmd_accept_all(_args) -> int:
+def cmd_accept_all(args) -> int:
     selected = host_samples()
     skipped = [folder.name for folder in sample_dirs() if folder.name not in selected]
     log("accept-all on %s: %d samples; not in the host matrix: %s"
@@ -645,6 +666,10 @@ def cmd_accept_all(_args) -> int:
         log("\nDeferred verification (toolchain absent on this host):")
         for sample, message in deferred:
             log("  - %s: %s" % (sample, message))
+    if deferred and getattr(args, "strict", False):
+        log("\naccept-all: FAIL (--strict: %d deferred item(s) are fatal, so the CI "
+            "matrix is a real gate rather than a best-effort sweep)" % len(deferred))
+        return 1
     log("\naccept-all: %s" % ("PASS" if ok and not deferred else
                               ("PASS (with deferred items)" if ok else "FAIL")))
     return 0 if ok else 1
@@ -661,7 +686,10 @@ def main(argv=None) -> int:
     run_cmd.add_argument("rest", nargs=argparse.REMAINDER)
     accept_cmd = sub.add_parser("accept", help="run Phase-2 acceptance checks")
     accept_cmd.add_argument("samples", nargs="+")
-    sub.add_parser("accept-all", help="accept every host-runnable sample")
+    accept_all = sub.add_parser("accept-all",
+                                help="accept every host-runnable sample")
+    accept_all.add_argument("--strict", action="store_true",
+                            help="a missing toolchain is a failure, not a deferral")
     args = parser.parse_args(argv)
     return {
         "list": cmd_list,
