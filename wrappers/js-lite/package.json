@@ -1,0 +1,24 @@
+{
+  "name": "@kylinlab/kylinkeystore-js-lite",
+  "version": "0.1.0",
+  "description": "KylinKeystore Web (WASM) binding — the Rust core compiled to wasm32 with the keystore supplied by host imports",
+  "main": "index.js",
+  "files": [
+    "index.js",
+    "kylinkeystore.wasm"
+  ],
+  "scripts": {
+    "test": "node --test test/kylinkeystore.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "keystore",
+    "secret",
+    "credential",
+    "wasm",
+    "web"
+  ],
+  "license": "SEE LICENSE IN LICENSE"
+}

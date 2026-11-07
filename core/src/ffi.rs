@@ -19,7 +19,7 @@ use std::cell::RefCell;
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int};
 
-use crate::{delete, exists, get, set, BACKEND_NAME};
+use crate::{delete, exists, get, set};
 
 /// C-ABI return codes (mirrors the `KYLINKEYSTORE_*` defines in
 /// `core/include/kylinkeystore.h`).
@@ -231,7 +231,7 @@ pub unsafe extern "C" fn kylinkeystore_backend_name(out_buf: *mut c_char, out_ca
         out_buf,
         out_cap,
         std::ptr::null_mut(),
-        BACKEND_NAME.as_bytes(),
+        crate::backend_name().as_bytes(),
     )
 }
 
@@ -253,6 +253,58 @@ pub unsafe extern "C" fn kylinkeystore_last_error(out_buf: *mut c_char, out_cap:
         std::ptr::null_mut(),
         &bytes[..bytes.len() - 1],
     )
+}
+
+/// Allocate `len` bytes inside the module's linear memory.
+///
+/// Only the `wasm32-unknown-unknown` build exports this. A JS caller has no
+/// other legal way to place the NUL-terminated arguments the C ABI above
+/// requires, because the module exports no allocator and the Rust heap owns
+/// the rest of the memory. Native consumers own their buffers and never need it.
+///
+/// Every block is 8-byte aligned (and rounded up to a multiple of 8) so JS can
+/// place a `u32` length word — the `out_len` argument of `get` — in the memory
+/// it allocated without an unaligned-view `RangeError`.
+///
+/// # Safety
+/// The returned pointer must be released with [`kylinkeystore_wasm_free`] using
+/// the same `len`.
+#[cfg(target_arch = "wasm32")]
+#[no_mangle]
+pub extern "C" fn kylinkeystore_wasm_alloc(len: usize) -> *mut u8 {
+    let layout = match wasm_layout(len) {
+        Some(layout) => layout,
+        None => return std::ptr::null_mut(),
+    };
+    // SAFETY: the layout is valid and its size is non-zero.
+    unsafe { std::alloc::alloc(layout) }
+}
+
+/// The layout [`kylinkeystore_wasm_alloc`] and [`kylinkeystore_wasm_free`] agree on:
+/// 8-byte aligned and rounded up to a multiple of 8 (zero bytes still get one unit).
+#[cfg(target_arch = "wasm32")]
+fn wasm_layout(len: usize) -> Option<std::alloc::Layout> {
+    // `checked_` so a length near `usize::MAX` cannot wrap to a zero-size layout.
+    let size = len.max(1).checked_next_multiple_of(8)?;
+    std::alloc::Layout::from_size_align(size, 8).ok()
+}
+
+/// Release memory obtained from [`kylinkeystore_wasm_alloc`].
+///
+/// # Safety
+/// `ptr` must come from `kylinkeystore_wasm_alloc` with the same `len`, and
+/// must not be used afterwards.
+#[cfg(target_arch = "wasm32")]
+#[no_mangle]
+pub unsafe extern "C" fn kylinkeystore_wasm_free(ptr: *mut u8, len: usize) {
+    if ptr.is_null() {
+        return;
+    }
+    if let Some(layout) = wasm_layout(len) {
+        // SAFETY: the caller guarantees the pointer/length pair came from the
+        // matching alloc call.
+        std::alloc::dealloc(ptr, layout);
+    }
 }
 
 #[cfg(test)]
@@ -315,8 +367,8 @@ mod tests {
             unsafe { kylinkeystore_backend_name(buf.as_mut_ptr() as *mut c_char, buf.len()) };
         assert_eq!(code, KYLINKEYSTORE_OK);
         assert_eq!(
-            std::str::from_utf8(&buf[..BACKEND_NAME.len()]).unwrap(),
-            BACKEND_NAME
+            std::str::from_utf8(&buf[..crate::BACKEND_NAME.len()]).unwrap(),
+            crate::BACKEND_NAME
         );
 
         let mut small = [0u8; 2];

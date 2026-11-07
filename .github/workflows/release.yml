@@ -16,8 +16,9 @@
 # (Engine §4.1 / ScriptContract §6.1).
 #
 # SDK shape (B.4b two-layer model): the build matrix is the SAME 5 rows as ci.yml —
-# 4 native core slices (`--lang rust`) + one `platform: any` row staging all 8
-# compiler-free `-any` wrappers (no language toolchain needed by design).
+# 4 native core slices (`--lang rust`) + one `platform: any` row staging all 9
+# compiler-free `-any` wrappers (js-lite compiles the core to wasm32, so staging
+# that one needs Rust + the wasm target; the other eight need no language toolchain).
 #
 # Release destinations: KylinArtifacts central store ONLY. An SDK gets an
 # `<AppName>-SDK` release repo (and a Gitee mirror job) ONLY when its declared
@@ -75,7 +76,7 @@ jobs:
           echo "     git push origin v0.1.0"
           echo "  3. Dispatch this workflow (Actions -> Run workflow) with RELEASE_TAG=v0.1.0"
 
-  # ─── Build the 12 release slots ─────────────────────────────
+  # ─── Build the 13 release slots ─────────────────────────────
   build:
     name: Build (${{ matrix.platform }})
     # Manual `workflow_dispatch` may select an `-rcN` tag; a pre-release must NEVER
@@ -84,7 +85,8 @@ jobs:
     strategy:
       fail-fast: false
       # Same 5-row matrix as ci.yml: rows 1-4 build the native core slices
-      # (`--lang rust`), row 5 stages all 8 compiler-free `-any` wrappers.
+      # (`--lang rust`), row 5 stages all 9 `-any` wrappers (js-lite compiles
+      # the core to wasm32, so that row needs Rust + the wasm target).
       # The matrix carries ONLY `<platform>` — arch→toolchain mapping lives in
       # the script (Engine §4.2). Never let the host arch decide what is built.
       matrix:
@@ -103,7 +105,7 @@ jobs:
             langs: rust
           - os: ubuntu-latest
             platform: any
-            langs: cpp,go,python,swift,dart,node,java,kotlin
+            langs: cpp,go,python,swift,dart,node,js-lite,java,kotlin
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout source code
@@ -115,13 +117,16 @@ jobs:
         with:
           python-version: '3.x'
       - uses: dtolnay/rust-toolchain@stable
-        if: matrix.langs == 'rust'
+        if: contains(matrix.langs, 'rust') || contains(matrix.langs, 'js-lite')
       # Cross-target std: `macos-latest` is arm64-only, so the `darwin-x64` row
       # cross-builds and needs the x64 std — the default toolchain ships only the
       # host target, and `cargo build --target <t>` fails without it.
       - name: Add cross Rust target (macOS rows)
         if: runner.os == 'macOS'
         run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      - name: Add wasm32 Rust target (js-lite stage)
+        if: contains(matrix.langs, 'js-lite')
+        run: rustup target add wasm32-unknown-unknown
 
       - name: Restore build cache
         uses: actions/cache@v4
@@ -256,7 +261,7 @@ jobs:
       # Thin caller (Rule 0): the shared in-repo script owns the KylinArtifacts
       # publish and attaches release-type itself — the caller NEVER passes it
       # (Engine §4.4 / PackageConfig §8). The U-4 gate inside `publish` fails the
-      # job loudly if the converged build/dist/ does not hold exactly the 12
+      # job loudly if the converged build/dist/ does not hold exactly the 13
       # declared slots BEFORE any store call.
       - name: Publish every asset to KylinArtifacts (script-owned)
         run: |

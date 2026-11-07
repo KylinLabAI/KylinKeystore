@@ -557,6 +557,54 @@ def node_runner(env: dict[str, str]) -> RpcRunner:
     )
 
 
+def _wasm_module(env: dict[str, str]) -> Path:
+    """Locate the built WASM core module: `KYLINKEYSTORE_WASM`, then the
+    scripts/build.py layout (release before debug)."""
+    explicit = env.get("KYLINKEYSTORE_WASM")
+    if explicit:
+        path = Path(explicit)
+        if not path.is_file():
+            raise RuntimeError(f"js-lite: KYLINKEYSTORE_WASM does not exist: {path}")
+        return path
+    for profile in ("release", "debug"):
+        for path in sorted(
+            REPO_ROOT.glob(
+                f"build/*/*/obj/cargo/wasm32-unknown-unknown/{profile}/kylinkeystore.wasm"
+            )
+        ):
+            if path.is_file():
+                return path
+    raise RuntimeError(
+        "js-lite: no WASM core module found; run "
+        "`python scripts/build.py build --platform any --lang js-lite` "
+        "or set KYLINKEYSTORE_WASM"
+    )
+
+
+def _build_js_lite_runner(env: dict[str, str]) -> list[str]:
+    """Run the Web binding's JSON-lines runner over the WASM core module.
+
+    The Web binding owns no storage, so its host imports are bound to the repo's
+    native Node addon (`conformance-runner.js` requires `wrappers/node`): the run
+    proves the Web path reaches a real OS keystore, not a mock. Ensure that addon
+    exists, then point the runner at the module.
+    """
+    wasm = _wasm_module(env)
+    env["KYLINKEYSTORE_WASM"] = str(wasm)
+    _build_node_runner(env)  # the host adapter must be built (stale-checked)
+    node = shutil.which("node") or "node"
+    return [
+        node,
+        str(REPO_ROOT / "wrappers" / "js-lite" / "tool" / "conformance-runner.js"),
+    ]
+
+
+def js_lite_runner(env: dict[str, str]) -> RpcRunner:
+    return RpcRunner(
+        "js-lite", _build_js_lite_runner(env), REPO_ROOT / "wrappers" / "js-lite", env
+    )
+
+
 def _build_swift_runner(env: dict[str, str]) -> list[str]:
     """Build the Swift package, then run the built runner binary.
 
@@ -604,6 +652,7 @@ RUNNERS = {
     "java": java_runner,
     "kotlin": kotlin_runner,
     "node": node_runner,
+    "js-lite": js_lite_runner,
     "swift": swift_runner,
 }
 
