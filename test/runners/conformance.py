@@ -557,6 +557,44 @@ def node_runner(env: dict[str, str]) -> RpcRunner:
     )
 
 
+def _build_swift_runner(env: dict[str, str]) -> list[str]:
+    """Build the Swift package, then run the built runner binary.
+
+    `swift run` must NOT be used: SwiftPM writes its build log to the same
+    stdout the JSON-lines protocol uses, so the first "response" the
+    orchestrator read would be a compiler line. The build output is consumed
+    here and only the freshly built executable becomes the runner command.
+    """
+    wrapper = REPO_ROOT / "wrappers" / "swift"
+    swift = shutil.which("swift") or "swift"
+    proc = subprocess.run(
+        [swift, "build", "-c", "release",
+         "--product", "kylinkeystore-conformance-runner"],
+        cwd=str(wrapper),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            "swift: swift build failed:\n" + (proc.stdout + proc.stderr)[-4000:]
+        )
+    binary = wrapper / ".build" / "release" / "kylinkeystore-conformance-runner"
+    if os.name == "nt":
+        binary = binary.with_suffix(".exe")
+    if not binary.is_file():
+        raise RuntimeError("swift: runner binary missing after build: " + str(binary))
+    return [str(binary)]
+
+
+def swift_runner(env: dict[str, str]) -> RpcRunner:
+    return RpcRunner(
+        "swift", _build_swift_runner(env), REPO_ROOT / "wrappers" / "swift", env
+    )
+
+
 RUNNERS = {
     "rust": rust_runner,
     "go": go_runner,
@@ -566,6 +604,7 @@ RUNNERS = {
     "java": java_runner,
     "kotlin": kotlin_runner,
     "node": node_runner,
+    "swift": swift_runner,
 }
 
 # A jar whose artifact name is exactly `kotlin-<name>-<semver>.jar` (no variant
@@ -757,8 +796,8 @@ def main() -> int:
     failed = 0
 
     for lang in args.lang:
-        runner = RUNNERS[lang](env)
         try:
+            runner = RUNNERS[lang](env)
             runner.start()
         except Exception as exc:  # noqa: BLE001 - reported as a language failure
             print(f"[{lang}] FAIL: cannot start runner: {exc}")

@@ -43,7 +43,7 @@ Full value set: `rust cpp python go swift dart node java kotlin`.
 | `cpp` | `cplusplus-any` wrapper | conformance only (no standalone suite) | `cplusplus` |
 | `python` | `python-any` wrapper | `unittest discover` + conformance | `python` |
 | `go` | `go-any` wrapper | `go test ./...` + conformance | `go` |
-| `swift` | `swift-any` wrapper | `swift build` + `swift test` (no conformance runner — covered by its own suite, skipped loudly) | `swift` |
+| `swift` | `swift-any` wrapper | `swift build` + `swift test` + conformance | `swift` |
 | `dart` | `dart-any` wrapper | `dart pub get` + `dart test` + conformance | `dart` |
 | `node` | `js-any` wrapper (plain-JS npm package) | `npm run build` + `npm test` + conformance | `js` |
 | `java` | `java-any` wrapper | conformance only | `java` |
