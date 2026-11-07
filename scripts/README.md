@@ -54,6 +54,20 @@ allows only lowercase letters and digits, so `cpp` must be `cplusplus` (never `c
 `node` wrapper ships as `js` (never the `ts` dual target). Both are legal store slots and are emitted
 verbatim — never collapsed onto a bare `any`.
 
+## Inventory evidence (`scripts/inventory.py`)
+
+`python scripts/inventory.py [--strict]` reproduces the release-surface inventory (wrapper tree to a
+depth of two with `build.py`'s packaging ignore list applied, `build/dist/` assets with sidecar
+state, tarball member lists, the `LANGS` / `PRODUCIBLE_PLATFORMS` / `CONFORMANCE_LANGS` /
+`EXPECTED_RELEASE_SLOTS` declarations, and each declared slot's present/MISSING state). It replaces
+the macOS-only `find` / `ls` / `tar -tzf` / `grep` evidence commands with one host-independent,
+**read-only** command so the same lines can be pasted into a task record from Windows, Linux or
+macOS. It is not a build step: an unbuilt checkout reports every slot MISSING. `--strict` exits
+non-zero when any declared slot is missing or when two assets claim one slot — the missing-slot half
+of the same invariant `publish`'s `_assert_release_completeness` enforces (publish additionally
+rejects illegal tokens); run it without `--strict` when the point is to record which slots a given
+host cannot produce.
+
 ## Recorded decisions
 
 These are the repo-specific decisions a reader of `build.py` should not have to re-derive.
