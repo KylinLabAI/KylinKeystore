@@ -1,0 +1,22 @@
+PODS:
+  - Flutter (1.0.0)
+  - kylinkeystore_flutter (0.1.0):
+    - Flutter
+
+DEPENDENCIES:
+  - Flutter (from `Flutter`)
+  - kylinkeystore_flutter (from `.symlinks/plugins/kylinkeystore_flutter/ios`)
+
+EXTERNAL SOURCES:
+  Flutter:
+    :path: Flutter
+  kylinkeystore_flutter:
+    :path: ".symlinks/plugins/kylinkeystore_flutter/ios"
+
+SPEC CHECKSUMS:
+  Flutter: cabc95a1d2626b1b06e7179b784ebcf0c0cde467
+  kylinkeystore_flutter: 8058c17da352aadc779d0a1df42b91dc8f1bae14
+
+PODFILE CHECKSUM: 3c63482e143d1b91d2d2560aee9fb04ecc74ac7e
+
+COCOAPODS: 1.17.0

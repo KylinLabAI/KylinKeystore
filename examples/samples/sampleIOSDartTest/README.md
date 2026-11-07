@@ -1,17 +1,22 @@
 # sample_ios_dart_test
 
-A new Flutter project.
+Flutter + Dart FFI sample for KylinKeystore on iOS. The UI stores a value in the
+iOS Keychain through the `kylinkeystore_flutter` plugin, and the "Run self-test
+(E2E-23)" button executes the plan's mobile smoke checks (set/get/exists/delete,
+missing-key error, name/backend parity). Results show only name, byte length and
+a SHA-256 prefix — never the secret.
 
-## Getting Started
+## Build and run
 
-This project is a starting point for a Flutter application.
+```bash
+python3 scripts/build.py build --platform ios-arm64 --lang rust
+cp -R build/ios-arm64/release/stage/core/lib/KylinKeystore.xcframework \
+  ../../wrappers/dart/flutter/ios/Frameworks/
+flutter pub get
+(cd ios && pod install)
+flutter test integration_test -d "iPhone 17"
+```
 
-A few resources to get you started if this is your first Flutter project:
-
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
-
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+The integration test drives the real app on the simulator and asserts the
+self-test line is `E2E-23 PASS n/n`. Verified on macOS (iPhone 17 simulator,
+iOS 26.5 SDK).
