@@ -1,0 +1,11 @@
+name: sample_mac_dart_test
+description: Thin CLI sample over the KylinKeystore Dart wrapper.
+publish_to: none
+version: 0.0.0
+
+environment:
+  sdk: ^3.0.0
+
+dependencies:
+  kylinkeystore:
+    path: ../../../wrappers/dart

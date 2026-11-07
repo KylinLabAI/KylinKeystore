@@ -1,0 +1,17 @@
+[package]
+name = "sample-mac-rust-test"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "sample"
+path = "src/main.rs"
+
+[dependencies]
+# The Rust wrapper is by design a path dependency on the core crate; unlike the
+# other samples there is no packaged-slice + shared library at run time.
+kylinkeystore-wrapper = { path = "../../../wrappers/rust" }
+
+# Its own workspace root: the repo workspace must not adopt this sample.
+[workspace]
