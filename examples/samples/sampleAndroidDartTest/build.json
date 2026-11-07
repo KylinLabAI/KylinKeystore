@@ -5,6 +5,6 @@
   "form": "gui",
   "entry": "lib/main.dart",
   "deferred": {
-    "default": "requires Android SDK + NDK + JDK 17 and an arm64 emulator/device. Stage the slice with `python scripts/build.py build --platform android-arm64 --allow-cross`, then `KYLINKEYSTORE_ANDROID_LIB=<stage>/lib flutter build apk --target-platform android-arm64`. The APK build is runnable on this host; the emulator/in-app E2E-23 run is not."
+    "default": "requires Android SDK + NDK + JDK 17 and an arm64 emulator/device (macOS needs no `--allow-cross`; other hosts pass it). Stage the slice with `python3 scripts/build.py build --platform android-arm64`, then `KYLINKEYSTORE_ANDROID_LIB=<stage>/lib flutter build apk --target-platform android-arm64`. On an Intel host the emulator is x86_64: the arm64-only slice cannot be loaded by the x86_64 Flutter engine, and `build.py` ships no x86_64 Android core, so runtime E2E-23 stays deferred there."
   }
 }

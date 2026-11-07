@@ -33,6 +33,7 @@ import hashlib
 import json
 import os
 import platform as platform_mod
+import plistlib
 import re
 import shutil
 import subprocess
@@ -543,7 +544,11 @@ def resolve_platform(platform_arg, allow_cross):
         fail("host '%s' cannot build '%s' (matrix: Engine §3; --allow-cross also does not open targets outside the set)"
              % (host, platform_arg))
     if platform_arg != host_native() and platform_arg not in BUILD_STAGE_ONLY:
-        if not allow_cross:
+        # Plan Phase 4 accept: the mobile slices are a first-class build on
+        # macOS, which ships both the iOS SDK (Xcode) and the documented Android
+        # NDK. The explicit-cross gate stays for every other host/target pair.
+        macos_mobile = host == "darwin" and platform_arg in ("ios-arm64", "android-arm64")
+        if not allow_cross and not macos_mobile:
             fail("'%s' is not a host-native target; must explicitly add --allow-cross (ScriptContract §3.2)" % platform_arg)
     return platform_arg
 
@@ -1031,11 +1036,44 @@ def _sha256_sidecar(path):
     return digest
 
 
-def stage_xcframework(staging, library):
+_IOS_SIM_TRIPLES = ("aarch64-apple-ios-sim", "x86_64-apple-ios")
+
+
+def build_ios_simulator_libraries(root, config):
+    """Compile the two simulator archives and return them (macOS hosts only).
+
+    The shipped xcframework must carry a simulator slice: a device-only archive
+    cannot be linked by a simulator build, which is how the iOS samples run.
+    """
+    if host_key() != "darwin" or shutil.which("xcrun") is None:
+        return []
+    probe = subprocess.run(
+        ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-path"],
+        capture_output=True, text=True, check=False)
+    if probe.returncode != 0 or not probe.stdout.strip():
+        log("  warn: simulator SDK unavailable; xcframework stays device-only")
+        return []
+    profile = _profile_for(config)
+    env = {"CARGO_TARGET_DIR": str(_cargo_target_dir(root)),
+           "SDKROOT": probe.stdout.strip()}
+    libraries = []
+    for triple in _IOS_SIM_TRIPLES:
+        cmd = ["cargo", "build", "-p", "kylinkeystore", "--locked", "--target", triple]
+        if profile == "release":
+            cmd.append("--release")
+        run(cmd, cwd=REPO_ROOT, env=env)
+        libraries.append(_cargo_target_dir(root) / triple / profile
+                         / "libkylinkeystore.a")
+    return libraries
+
+
+def stage_xcframework(staging, library, simulator_libraries=()):
     """Wrap the static iOS slice into `KylinKeystore.xcframework`.
 
-    Only macOS hosts have `xcodebuild`; elsewhere the `.a` + `include/` stay in
-    the slice and the app links them directly (documented in the iOS sample).
+    A single simulator entry holds both simulator architectures: `xcodebuild`
+    rejects two libraries that declare the same platform/variant. The simulator
+    archive keeps the device library's basename because CocoaPods links a
+    vendored static slice as `-l<name>`.
     """
     xcodebuild = shutil.which("xcodebuild")
     if xcodebuild is None:
@@ -1045,8 +1083,38 @@ def stage_xcframework(staging, library):
     output = staging / "lib" / "KylinKeystore.xcframework"
     if output.exists():
         rmtree(output)
-    run([xcodebuild, "-create-xcframework", "-library", str(library),
-         "-headers", str(staging / "include"), "-output", str(output)], cwd=REPO_ROOT)
+    headers = staging / "include"
+    args = [xcodebuild, "-create-xcframework",
+            "-library", str(library), "-headers", str(headers)]
+    sim_dir = None
+    if simulator_libraries:
+        sim_dir = staging / "lib" / ".sim"
+        if not DRY_RUN:
+            sim_dir.mkdir(parents=True, exist_ok=True)
+        fat_sim = sim_dir / library.name
+        run(["lipo", "-create", "-output", str(fat_sim)]
+            + [str(path) for path in simulator_libraries], cwd=REPO_ROOT)
+        args += ["-library", str(fat_sim), "-headers", str(headers)]
+    args += ["-output", str(output)]
+    run(args, cwd=REPO_ROOT)
+    if sim_dir is not None:
+        # `xcodebuild` renames a colliding simulator basename to
+        # `libkylinkeystore-simulator.a`; CocoaPods' `-lkylinkeystore` would miss
+        # it, so restore the name and keep the Info.plist in sync.
+        info_path = output / "Info.plist"
+        with info_path.open("rb") as handle:
+            info = plistlib.load(handle)
+        for entry in info.get("AvailableLibraries", []):
+            if entry.get("SupportedPlatformVariant") != "simulator":
+                continue
+            binary = output / entry["LibraryIdentifier"] / entry["BinaryPath"]
+            if binary.name != library.name:
+                binary.rename(binary.parent / library.name)
+                entry["BinaryPath"] = library.name
+                entry["LibraryPath"] = library.name
+        with info_path.open("wb") as handle:
+            plistlib.dump(info, handle)
+        rmtree(sim_dir)
     log("  xcframework " + str(output.relative_to(staging)))
 
 
@@ -1086,7 +1154,8 @@ def stage_core_slice(root, platform_slug, config, version):
         copy2(library, staging / "lib" / shared_name)
     copy2(static, staging / "lib" / static_name)
     if platform_slug == "ios-arm64":
-        stage_xcframework(staging, static)
+        sim_libraries = [] if DRY_RUN else build_ios_simulator_libraries(root, config)
+        stage_xcframework(staging, static, sim_libraries)
     # Written LAST so files[] covers every staged file and excludes itself.
     write_product_metadata(staging, platform_slug, version)
     archive = root / "pkg" / asset_name(version, platform_slug, ".tar.gz")
