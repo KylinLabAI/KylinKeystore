@@ -244,7 +244,11 @@ jobs:
         if: matrix.platform == 'ios-arm64' || matrix.platform == 'android-arm64'
         run: |
           if [ "${{ matrix.platform }}" = "ios-arm64" ]; then
-            rustup target add aarch64-apple-ios
+            # The shipped xcframework carries a simulator slice as well as the
+            # device archive (`build_ios_simulator_libraries` compiles both
+            # simulator triples), so all three std targets are required — a
+            # cold runner without them fails inside `cargo build --target`.
+            rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
           else
             rustup target add aarch64-linux-android
           fi
