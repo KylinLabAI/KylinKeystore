@@ -20,7 +20,7 @@ Every wrapper shares the same stable error codes:
 | `node` | ✅ | Raw N-API C addon, **zero npm deps**; `node:test` suite (11 tests). |
 | `java` | ✅ | JNA (+ gson in the runner); plain-`main` test harness. |
 | `cpp` | ✅ | Header-only `kylinkeystore.hpp`, runtime `LoadLibrary`/`dlopen`; `test/test.cpp`. |
-| `swift` | ⚠️ | Sources + runner + XCTest delivered; `swift build`/`swift test` deferred (no `swiftc` on host); Windows loader fail-closed — see [`swift/README.md`](swift/README.md). |
+| `swift` | ⚠️ | Sources + runner + XCTest delivered; runner is registered in the conformance matrix (build-then-run, so SwiftPM's log never pollutes the JSON-lines pipe); `swift build`/`swift test`/conformance still **deferred** (no `swiftc` on this host); Windows loader fail-closed — see [`swift/README.md`](swift/README.md). |
 | `kotlin` | ✅ | JNA (+ gson in the runner), offline embeddable compiler; plain-`main` test harness. |
 | `dart` | ✅ | `dart:ffi` + `package:ffi`; `dart test` suite (12 tests). |
 
@@ -238,7 +238,7 @@ cd wrappers/node && npm run build && npm test   # Node addon build + tests
 
 # Cross-language gate: builds the core, then drives every registered runner.
 python test/runners/conformance.py --lang rust --lang go --lang python \
-    --lang dart --lang cpp --lang java --lang kotlin --lang node
+    --lang dart --lang cpp --lang java --lang kotlin --lang node --lang swift
 ```
 
 The C++ / Java / Kotlin unit harnesses are plain-`main` programs on purpose —
