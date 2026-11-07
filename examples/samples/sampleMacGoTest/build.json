@@ -1,0 +1,8 @@
+{
+  "sample": "sampleMacGoTest",
+  "language": "go",
+  "platform": "macos-arm64",
+  "form": "cli",
+  "entry": "main.go",
+  "shared": "../_shared/go"
+}

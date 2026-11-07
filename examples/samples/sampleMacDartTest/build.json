@@ -1,0 +1,8 @@
+{
+  "sample": "sampleMacDartTest",
+  "language": "dart",
+  "platform": "macos-arm64",
+  "form": "cli",
+  "entry": "main.dart",
+  "shared": "../_shared/dart/sample.dart"
+}

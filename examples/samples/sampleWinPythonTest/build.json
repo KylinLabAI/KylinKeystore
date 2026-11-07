@@ -1,0 +1,8 @@
+{
+  "sample": "sampleWinPythonTest",
+  "language": "python",
+  "platform": "windows-x64",
+  "form": "cli",
+  "entry": "main.py",
+  "shared": "../_shared/python/sample.py"
+}
