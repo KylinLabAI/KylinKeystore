@@ -123,8 +123,9 @@ KYLINARTIFACTS_VERSION = os.environ.get("KYLINARTIFACTS_VERSION", "master").stri
 #             over core/, not a C-ABI binding; it ships no `rust-any` asset)
 #   cpp    -> `cplusplus-any`   (asset token is `cplusplus`, never `c++`)
 #   node   -> `js-any`          (plain-JS npm package, not the `ts` dual target)
+#   js-lite -> `jslite-any`     (the package carries the compiled wasm module)
 #   others -> `<lang>-any`
-LANGS = ("rust", "cpp", "python", "go", "swift", "dart", "node", "java", "kotlin", )
+LANGS = ("rust", "cpp", "python", "go", "swift", "dart", "node", "js-lite", "java", "kotlin", )
 
 # Binding-coverage contract (scripts/audit_binding_coverage.py, run at authoring
 # time): the roots that hold ONE binding per language. Every detected language must
@@ -137,11 +138,12 @@ BINDING_SCOPE = ("wrappers",)
 SOURCE_ONLY_LANGS = {}
 
 # U-4 release completeness gate: the exact KylinArtifacts slots that one complete
-# release must contain. 4 native core slices + 8 compiler-free thin wrappers.
+# release must contain. 4 native core slices + 9 compiler-free thin wrappers (js-lite
+# is compiler-free from the consumer's side: its wasm module is prebuilt in the package).
 EXPECTED_RELEASE_SLOTS = (
     "darwin-x64", "darwin-arm64", "linux-x64", "windows-x64",
     "cplusplus-any", "python-any", "go-any", "swift-any", "dart-any",
-    "js-any", "java-any", "kotlin-any",
+    "js-any", "jslite-any", "java-any", "kotlin-any",
 )
 
 # ScriptContract §3.1: multi-language build order. The Rust core is the artifact
@@ -159,6 +161,7 @@ WRAPPER_TOKENS = {
     "swift": "swift",
     "dart": "dart",
     "node": "js",
+    "js-lite": "jslite",
     "java": "java",
     "kotlin": "kotlin",
 }
@@ -169,7 +172,7 @@ WRAPPER_TOKENS = {
 # LOUDLY instead of failing the gate with an argparse "invalid choice" after
 # every unit suite already passed.
 CONFORMANCE_LANGS = ("rust", "go", "python", "dart", "cpp", "java", "kotlin",
-                     "node", "swift")
+                     "node", "js-lite", "swift")
 
 # Engine §3: Rust triple per producible platform slug. The target is always pinned
 # explicitly (`--target <triple>`), never inferred from the runner's host arch.
@@ -326,7 +329,7 @@ LANG_TOOL_PROBES = {
     "swift": ("swift",),
     "dart": ("dart", "flutter"),
     "node": ("node", "npm"),
-    "js-lite": ("node", "npm"),
+    "js-lite": ("node", "npm", "cargo"),
     "arkts": ("hvigorw", "ohpm"),
     "java": ("gradle", "gradlew", "javac", "mvn"),
     "kotlin": ("gradle", "gradlew", "kotlinc"),
@@ -417,13 +420,13 @@ def toolchain_present(lang):
     return any(shutil.which(tool) for tool in probes)
 
 
-def select_langs(lang_arg, strict, probe=True):
+def select_langs(lang_arg, strict, probe=True, probe_langs=None):
     """ScriptContract §3.4: by default best-effort prints skip [lang]; --strict escalates to fatal.
 
-    `probe=False` skips the toolchain check entirely (names are still validated):
-    a `--platform any` stage compiles NOTHING (stage_wrapper_any copies sources +
-    the C header), so an irrelevant missing toolchain must not silently drop a
-    wrapper from the release.
+    `probe=False` skips the toolchain check entirely (names are still validated).
+    `probe_langs` narrows the check to the languages a row really compiles: a
+    `--platform any` stage normally copies sources + the C header, but js-lite
+    compiles the core to wasm32 there, so cargo must be present on that row too.
     """
     if lang_arg in (None, "", "all"):
         wanted = list(LANGS)
@@ -432,9 +435,8 @@ def select_langs(lang_arg, strict, probe=True):
     for lang in wanted:
         if lang not in LANGS:
             fail("unknown --lang '%s' (full value set: ScriptContract §3.1)" % lang)
-    if not probe:
-        return wanted
-    missing = [lang for lang in wanted if not toolchain_present(lang)]
+    checked = wanted if probe else [lang for lang in wanted if lang in (probe_langs or ())]
+    missing = [lang for lang in checked if not toolchain_present(lang)]
     for lang in missing:
         if strict:
             fail("missing toolchain for --lang %s (fatal under --strict; see ScriptContract §3.4)" % lang)
@@ -731,6 +733,33 @@ def core_library(root, platform_slug, config):
     return _cargo_target_dir(root) / triple / _profile_for(config) / shared_name
 
 
+# The Web binding is the one wrapper whose package carries a COMPILED artifact:
+# a browser cannot load a native addon, so the core is compiled to wasm and ships
+# inside `jslite-any` (wrappers/js-lite/README.md). The triple is build-time only —
+# `asset_name` refuses every BUILD_STAGE_ONLY slug, so `wasm32` can never appear in
+# a release slot name (Engine §3).
+WASM_TRIPLE = "wasm32-unknown-unknown"
+
+
+def wasm_module(root, config):
+    """The wasm module cargo writes for the js-lite package."""
+    return (_cargo_target_dir(root) / WASM_TRIPLE / _profile_for(config)
+            / (PRODUCT.replace("-", "_") + ".wasm"))
+
+
+def build_wasm_core(root, config):
+    """Compile the core for `wasm32-unknown-unknown` and return its module path."""
+    profile = _profile_for(config)
+    cmd = ["cargo", "build", "-p", PRODUCT, "--locked", "--target", WASM_TRIPLE]
+    if profile == "release":
+        cmd.append("--release")
+    run(cmd, cwd=REPO_ROOT, env={"CARGO_TARGET_DIR": str(_cargo_target_dir(root))})
+    module = wasm_module(root, config)
+    if not DRY_RUN and not module.is_file():
+        fail("js-lite: cargo did not produce %s" % module)
+    return module
+
+
 def build_core(root, platform_slug, config):
     """Compile the Rust core for ONE platform slice (Engine §3 / ScriptContract §2.1).
 
@@ -851,13 +880,17 @@ def stage_core_slice(root, platform_slug, config, version):
     log("  -> " + archive.name)
 
 
-def stage_wrapper_any(root, lang, version):
+def stage_wrapper_any(root, lang, version, config):
     """Stage one compiler-free `<language>-any` wrapper: sources + C header + metadata.
 
-    Nothing is compiled here. A wrapper is glue over the C ABI, so its package is
-    the wrapper's own tree plus `core/include/kylinkeystore.h` — the single
-    cross-language contract — and never a copy of the core library (SDK
-    architecture §2; `_assert_thin` fails the build if one sneaks in).
+    Nothing is compiled here — except for `js-lite`, the one wrapper whose
+    package carries a build artifact: a browser cannot load a native addon, so
+    the wasm module built from `core/` is copied into the package (this is still
+    "thin glue": the module IS the core, not a copy of a per-platform library).
+    A wrapper is glue over the C ABI, so its package is the wrapper's own tree
+    plus `core/include/kylinkeystore.h` — the single cross-language contract —
+    and never a copy of a native core library (SDK architecture §2;
+    `_assert_thin` fails the build if one sneaks in).
     """
     token = WRAPPER_TOKENS[lang]
     wrapper = REPO_ROOT / "wrappers" / lang
@@ -868,6 +901,9 @@ def stage_wrapper_any(root, lang, version):
     copy_tree(wrapper, staging, ignore=shutil.ignore_patterns(*WRAPPER_IGNORE))
     copy2(REPO_ROOT / "core" / "include" / "kylinkeystore.h",
           staging / "include" / "kylinkeystore.h")
+    if lang == "js-lite":
+        module = build_wasm_core(root, config)
+        copy2(module, staging / (PRODUCT + ".wasm"))
     write_product_metadata(staging, "any", version)
     archive = root / "pkg" / asset_name(version, "any", ".tar.gz", language=token)
     if not DRY_RUN:
@@ -905,10 +941,15 @@ def _conformance(langs, root, platform_slug, config, strict):
            "--no-build"]
     for lang in driven:
         cmd += ["--lang", lang]
-    run(cmd, cwd=REPO_ROOT, env={
+    child_env = {
         "KYLINKEYSTORE_LIB": str(library),
         "CARGO_TARGET_DIR": str(_cargo_target_dir(root)),
-    })
+    }
+    if "js-lite" in driven:
+        # Its runner loads the wasm module instead of a native library; the
+        # module is a build output under build/<p>/<c>/obj/, never in wrappers/.
+        child_env["KYLINKEYSTORE_WASM"] = str(wasm_module(root, config))
+    run(cmd, cwd=REPO_ROOT, env=child_env)
 
 
 def test_rust(root, platform_slug, config):
@@ -952,6 +993,24 @@ def test_node(root, platform_slug, config, strict):
     run(["npm", "test"], cwd=wrapper, env=env)
 
 
+def test_js_lite(root, platform_slug, config, strict):
+    """The Web binding: its own unit suite over the wasm module.
+
+    The unit suite uses an in-memory host (marshalling, guards, doubling, codes).
+    Its conformance runner binds the host imports to the native addon, so build
+    that addon here too — `--lang js-lite` is then self-sufficient and reaches a
+    real OS keystore through the shared fixture.
+    """
+    library = ensure_core_library(root, platform_slug, config, strict)
+    if library is None:
+        return
+    module = build_wasm_core(root, config)
+    run(["npm", "run", "build"], cwd=REPO_ROOT / "wrappers" / "node",
+        env={"KYLINKEYSTORE_LIB": str(library)})
+    run(["npm", "test"], cwd=REPO_ROOT / "wrappers" / "js-lite",
+        env={"KYLINKEYSTORE_WASM": str(module)})
+
+
 def test_dart(root, platform_slug, config, strict):
     library = ensure_core_library(root, platform_slug, config, strict)
     if library is None:
@@ -983,7 +1042,7 @@ def run_step(lang, phase, root, platform_slug, config, version="", strict=False)
                         so it is staged on the `--platform any` row only.
 
     `test`   rust -> `cargo fmt --check` + `cargo clippy -D warnings` + `cargo test --workspace`;
-             go/python/node/dart/swift -> the wrapper's own unit suite;
+             go/python/node/js-lite/dart/swift -> the wrapper's own unit suite;
              cpp/java/kotlin -> no standalone suite, covered by the conformance runner.
              The cross-language conformance suite itself is driven once for the whole
              language set by `cmd_test` (see `_conformance`).
@@ -1013,7 +1072,7 @@ def run_step(lang, phase, root, platform_slug, config, version="", strict=False)
                 log("  skip [%s]: `-any` wrappers are platform-independent and are staged by "
                     "`build --platform any --lang %s`" % (lang, lang))
                 return
-            stage_wrapper_any(root, lang, version)
+            stage_wrapper_any(root, lang, version, config)
             return
         fail("no build recipe for --lang %s (ScriptContract §3.1)" % lang)
     if phase == "test":
@@ -1025,6 +1084,8 @@ def run_step(lang, phase, root, platform_slug, config, version="", strict=False)
             test_python(root, platform_slug, config, strict)
         elif lang == "node":
             test_node(root, platform_slug, config, strict)
+        elif lang == "js-lite":
+            test_js_lite(root, platform_slug, config, strict)
         elif lang == "dart":
             test_dart(root, platform_slug, config, strict)
         elif lang == "swift":
@@ -1068,14 +1129,15 @@ def asset_name(version, platform_slug, ext, language=None):
 
 def cmd_build(args):
     """ScriptContract §2.1: by default build only the host platform; artifacts land in build/<p>/<c>/."""
-    # Platform FIRST: `--platform any` stages platform-independent wrapper packages
-    # and compiles nothing, so the toolchain gate must not run for it at all — a
-    # missing dart/swift/... on the staging host would otherwise silently drop that
-    # `-any` slot from the release while the run stays green. ScriptContract §3.4 is
-    # about a missing COMPILER, and a `-any` stage has none.
+    # Platform FIRST: `--platform any` stages platform-independent wrapper packages.
+    # Almost all of them compile nothing, so the toolchain gate must not run for
+    # them — a missing dart/swift/... on the staging host would otherwise silently
+    # drop that `-any` slot. js-lite is the exception: it compiles the core to
+    # wasm32, so it IS probed on this row (cargo + the wasm32 target required).
     platform_slug = resolve_platform(args.platform, args.allow_cross)
     langs = ordered_langs(select_langs(args.lang, args.strict,
-                                       probe=platform_slug != "any"))
+                                       probe=platform_slug != "any",
+                                       probe_langs=("js-lite",)))
     # ScriptContract §2.4 / §3.3: the version is resolved ONCE per invocation and
     # handed to run_step(), so a version-stamped artifact is named identically by
     # `build`, `package` and `publish` (Engine §4.3).

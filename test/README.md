@@ -30,7 +30,16 @@ build dir) before starting it:
 | java | `wrappers/java/.../ConformanceRunner.java` | `javac` → temp (JNA/gson jars) |
 | kotlin | `wrappers/kotlin/.../ConformanceRunner.kt` | `kotlin-compiler-embeddable` → temp |
 | node | `wrappers/node/tool/conformance-runner.js` | node-gyp → `wrappers/node/build/` |
+| js-lite | `wrappers/js-lite/tool/conformance-runner.js` | builds the wasm module (needs `KYLINKEYSTORE_WASM`); the Node addon it binds as host → `wrappers/node/build/` |
 | swift | `wrappers/swift/Sources/KylinKeystoreConformanceRunner/` | `swift build -c release --product` → `wrappers/swift/.build/release/` |
+
+The js-lite runner is the Web row: it loads the core compiled to
+`wasm32-unknown-unknown` and binds the module's five host imports to the repo's
+native Node addon, so the shared fixture proves the Web path reaches a real OS
+keystore rather than a mock. `scripts/build.py test --lang js-lite` builds both
+halves and exports `KYLINKEYSTORE_WASM`; a direct invocation needs that variable
+set to the built module (the runner falls back to the `build/…/wasm32-unknown-unknown/`
+layout).
 
 The Swift row builds the executable **first** and then runs the built binary:
 `swift run` would put SwiftPM's build log on the same stdout the JSON-lines
@@ -48,9 +57,13 @@ npm-bundled node-gyp (`NODE_GYP_JS` overrides the script path).
 ## Run
 
 ```bash
+# js-lite loads the core compiled to wasm32 instead of a native library — build it
+# once (or just use `scripts/build.py test --lang js-lite`, which builds both halves).
+python scripts/build.py build --platform any --lang js-lite
+
 # Build the core library, then run every registered language.
 python test/runners/conformance.py --lang rust --lang go --lang python \
-    --lang dart --lang cpp --lang java --lang kotlin --lang node --lang swift
+    --lang dart --lang cpp --lang java --lang kotlin --lang node --lang js-lite --lang swift
 
 # Skip the build when build/<platform>/<config>/ is already fresh (scripts/build.py
 # redirects cargo output there via CARGO_TARGET_DIR — never a second target/ root).

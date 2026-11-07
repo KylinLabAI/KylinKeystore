@@ -7,7 +7,11 @@
 use std::sync::OnceLock;
 
 /// Which keystore implementation the current process uses.
+///
+/// The wasm build never constructs `Keyring`: its platform stores are `cfg`-ed
+/// out, so the host backend is the only one that can exist there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) enum Backend {
     /// The platform store reached through the `keyring` crate
     /// (Secret Service on Linux).
@@ -15,6 +19,11 @@ pub(crate) enum Backend {
     /// The `pass` password-store CLI.
     #[cfg(any(target_os = "linux", all(test, unix)))]
     Pass,
+    /// The embedding host's store, reached through the wasm imports
+    /// (`core/src/wasm_host.rs`). Web targets have no OS keystore, so the host
+    /// is the only possible store there.
+    #[cfg(target_arch = "wasm32")]
+    Host,
 }
 
 impl Backend {
@@ -40,7 +49,11 @@ pub(crate) fn current() -> Backend {
 }
 
 fn resolve() -> Backend {
-    #[cfg(target_os = "linux")]
+    #[cfg(target_arch = "wasm32")]
+    {
+        Backend::Host
+    }
+    #[cfg(all(not(target_arch = "wasm32"), target_os = "linux"))]
     {
         let backend = choose(secret_service_available(), crate::pass::available());
         tracing::debug!(
@@ -49,7 +62,7 @@ fn resolve() -> Backend {
         );
         backend
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "linux")))]
     {
         Backend::Keyring
     }
