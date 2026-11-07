@@ -1,0 +1,8 @@
+{
+  "sample": "sampleWinNodeTest",
+  "language": "node",
+  "platform": "windows-x64",
+  "form": "cli",
+  "entry": "main.js",
+  "shared": "../_shared/node/sample.js"
+}

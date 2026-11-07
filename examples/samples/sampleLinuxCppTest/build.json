@@ -1,0 +1,8 @@
+{
+  "sample": "sampleLinuxCppTest",
+  "language": "cpp",
+  "platform": "linux-x64",
+  "form": "cli",
+  "entry": "main.cpp",
+  "shared": "../_shared/cpp/sample.cpp"
+}

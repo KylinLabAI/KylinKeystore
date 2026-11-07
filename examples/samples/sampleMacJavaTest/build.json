@@ -1,0 +1,8 @@
+{
+  "sample": "sampleMacJavaTest",
+  "language": "java",
+  "platform": "macos-arm64",
+  "form": "cli",
+  "entry": "Main.java",
+  "shared": "../_shared/java/Sample.java"
+}

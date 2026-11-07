@@ -1,0 +1,8 @@
+{
+  "sample": "sampleMacPythonTest",
+  "language": "python",
+  "platform": "macos-arm64",
+  "form": "cli",
+  "entry": "main.py",
+  "shared": "../_shared/python/sample.py"
+}

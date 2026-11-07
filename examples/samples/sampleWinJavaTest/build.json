@@ -1,0 +1,8 @@
+{
+  "sample": "sampleWinJavaTest",
+  "language": "java",
+  "platform": "windows-x64",
+  "form": "cli",
+  "entry": "Main.java",
+  "shared": "../_shared/java/Sample.java"
+}

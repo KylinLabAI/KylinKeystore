@@ -1,0 +1,11 @@
+name: sample_mac_dart_test
+description: KylinKeystore desktop sample (Dart CLI + self-test over the packaged core slice).
+publish_to: none
+version: 0.1.0
+
+environment:
+  sdk: ^3.0.0
+
+dependencies:
+  kylinkeystore:
+    path: ../../../wrappers/dart

@@ -1,0 +1,8 @@
+{
+  "sample": "sampleLinuxPythonTest",
+  "language": "python",
+  "platform": "linux-x64",
+  "form": "cli",
+  "entry": "main.py",
+  "shared": "../_shared/python/sample.py"
+}
