@@ -116,53 +116,82 @@ steps:
       # SecKeychain::default_for_domain(SecPreferencesDomain::User), i.e. the
       # keychain the USER-DOMAIN PREFERENCES mark as default (reads and writes
       # name that keychain explicitly; the search list is not consulted).
-      # A headless agent has no UNLOCKED login keychain, so on pipeline #11
-      # every sample failed with exit 3 (backend_unavailable). The setup below
-      # is self-contained and needs NO external secret: the password is
-      # generated in this shell and the temporary keychain lives under TMPDIR,
-      # so nothing is committed, logged, or shared.
+      # TWO facts had to be established before this could work (pipeline probes
+      # #15/#16 on the throwaway `probe/mac-keychain-direct-default` branch):
+      #  1. The Woodpecker LOCAL backend REPOINTS $HOME to a per-pipeline temp
+      #     dir, and Keychain Services resolves the user domain from $HOME. Under
+      #     that repointed HOME `SecKeychainCopyDomainDefault(User)` fails with
+      #     "A default keychain could not be found" and even the search list is
+      #     empty — which is why pipeline #11 saw exit 3 (backend_unavailable)
+      #     for every sample. Restoring HOME to the REAL account home makes the
+      #     login keychain resolve again.
+      #  2. With HOME=$REAL_HOME an ephemeral keychain can be created, unlocked,
+      #     set as the user-domain DEFAULT, and then read back by a FRESH
+      #     `security` process; add/find/delete WITHOUT a positional keychain
+      #     (exactly the API keyring uses) all succeed.
+      # So the setup is self-contained and needs NO external secret: the
+      # password is generated in this shell and the keychain is deleted on exit.
       # Deliberately NO set-key-partition-list: partition lists gate
       # code-signing identities, not the generic passwords this SDK creates and
       # reads from the same unsigned process.
       - |
-        KC="$(mktemp -d)/kylin-ci.keychain-db"
-        PASS="$(uuidgen)"
-        # REAL_HOME, not $HOME: the local backend may repoint HOME per workflow,
-        # while Keychain Services and the installed toolchains live under the
-        # real account's home.
+        # REAL_HOME, not $HOME: see (1) above. Every keychain call and the
+        # samples below must run with the real account home.
         REAL_HOME="$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')"
+        export HOME="$REAL_HOME"
+        PASS="$(uuidgen)"
         LOGIN_KC="$REAL_HOME/Library/Keychains/login.keychain-db"
+        # Under the real home's Keychains dir: probe #16 proved the default
+        # read-back end to end for a keychain created there.
+        KC="$REAL_HOME/Library/Keychains/kylin-ci.keychain-db"
+        # Clear a leftover from a run that was killed -9 before its EXIT trap.
+        # stdin is closed: a leftover is still LOCKED with an unknown uuidgen
+        # password, and a prompt would hang this agent slot (capacity 1).
+        security delete-keychain "$KC" </dev/null 2>/dev/null || true
+        rm -f "$KC" 2>/dev/null || true
         # Capture the pre-run user-domain preferences so the step ALWAYS puts
         # them back (see the trap below): the agent is SHARED, so a tmp keychain
-        # must not remain the default for later runs or other repos.
+        # must not remain the default for later runs or the user's desktop.
         # Self-heal: if an earlier run died between its mutation and restore,
         # the captured "default" is that run's tmp keychain — drop it and fall
         # back to the real login keychain instead of re-adopting the stale path.
-        # This agent genuinely has NO default keychain (SecKeychainCopyDomainDefault
-        # returned "A default keychain could not be found"), so an empty result
-        # is a valid state, not an error: capture it quietly.
+        # The prefs live in ~/Library/Preferences/com.apple.security.plist and
+        # are now readable because HOME points at the real home.
         ORIG_DEFAULT="$(security default-keychain -d user 2>/dev/null | sed -e 's/^[[:space:]]*//' -e 's/"//g' || true)"
         if [ -n "$ORIG_DEFAULT" ] && [ ! -e "$ORIG_DEFAULT" ]; then ORIG_DEFAULT=""; fi
         if [ "$(basename "$ORIG_DEFAULT")" = "kylin-ci.keychain-db" ]; then ORIG_DEFAULT="$LOGIN_KC"; fi
         if [ -n "$ORIG_DEFAULT" ] && [ ! -e "$ORIG_DEFAULT" ]; then ORIG_DEFAULT=""; fi
         ORIG_LIST="$(security list-keychains -d user 2>/dev/null | sed -e 's/^[[:space:]]*//' -e 's/"//g' | tr '\n' ' ' || true)"
+        # Every mutation is `|| true`: the trap runs under the step's `set -e`,
+        # so one failing `security` call would abort the REST of the restore —
+        # and the `secd`-style failure that broke this agent once can recur.
         restore_prefs() {
           if [ -n "$ORIG_LIST" ]; then
-            security list-keychains -d user -s $ORIG_LIST
+            security list-keychains -d user -s $ORIG_LIST </dev/null 2>/dev/null || true
           else
-            security list-keychains -d user -s /Library/Keychains/System.keychain
+            security list-keychains -d user -s /Library/Keychains/System.keychain </dev/null 2>/dev/null || true
           fi
           if [ -n "$ORIG_DEFAULT" ]; then
-            security default-keychain -d user -s "$ORIG_DEFAULT"
+            security default-keychain -d user -s "$ORIG_DEFAULT" </dev/null 2>/dev/null || true
+          elif [ -e "$LOGIN_KC" ]; then
+            # Never leave the ephemeral keychain as the user's default.
+            security default-keychain -d user -s "$LOGIN_KC" </dev/null 2>/dev/null || true
           fi
-          security delete-keychain "$KC" 2>/dev/null || true
-          if [ -z "$ORIG_DEFAULT" ]; then
-            echo "WARNING: agent had no user-domain default keychain; restored the default-less state" >&2
+          # Delete the file ONLY when the user-domain default no longer names it:
+          # a dangling default is worse than a leftover this agent can clean on
+          # its next run (the pre-flight above).
+          STILL="$(security default-keychain -d user 2>/dev/null | sed -e 's/^[[:space:]]*//' -e 's/"//g' || true)"
+          if [ "$STILL" = "$KC" ]; then
+            echo "WARNING: could not repoint the user-domain default away from $KC; keeping the keychain file" >&2
+          else
+            security delete-keychain "$KC" </dev/null 2>/dev/null || true
+            rm -f "$KC" 2>/dev/null || true
           fi
           echo "user-domain keychain preferences restored (kc=$KC)"
         }
         # Runs on EVERY exit — green, red, or provisioning failure — so a
         # failing gate can never poison this shared agent's keychain prefs.
+        # (SIGKILL cannot be trapped; the pre-flight + self-heal above recover.)
         trap restore_prefs EXIT
         echo "[kc] creating $KC" >&2
         security create-keychain -p "$PASS" "$KC" </dev/null
@@ -178,7 +207,14 @@ steps:
         echo "[kc] search list set" >&2
         # THE one setting the keyring backend reads: the user-domain default.
         security default-keychain -d user -s "$KC" </dev/null
-        echo "[kc] default set: $(security default-keychain -d user 2>/dev/null | sed -e 's/^[[:space:]]*//' -e 's/"//g')" >&2
+        # Fail HERE, not sample-by-sample: if the default did not take effect the
+        # gate would otherwise report N confusing backend_unavailable failures.
+        DEF="$(security default-keychain -d user 2>/dev/null | sed -e 's/^[[:space:]]*//' -e 's/"//g' || true)"
+        echo "[kc] default set: $DEF" >&2
+        if [ "$DEF" != "$KC" ]; then
+          echo "ERROR: user-domain default keychain is '$DEF', not $KC; the samples would hit the wrong store" >&2
+          exit 1
+        fi
         # Probe the tmp keychain EXPLICITLY (positional keychain) so this check
         # cannot block on default/search-list resolution; the samples below are
         # the real test of the default path the keyring backend uses. stdin is
@@ -229,6 +265,15 @@ steps:
               KOTLIN_LIBS="$CAND"; break
             fi
           done
+          # Last resort: on this agent `kotlinc` is /usr/local/bin/kotlinc, whose
+          # `../lib` is the DECOY /usr/local/lib (pipeline #13), and the Homebrew
+          # opt link is absent, so none of the fixed candidates matched. Search
+          # the only two roots a Kotlin install can live under, bounded so this
+          # can never walk the whole disk.
+          if [ -z "$KOTLIN_LIBS" ] || ! ls "$KOTLIN_LIBS"/kotlin-compiler*.jar >/dev/null 2>&1; then
+            FOUND="$(find /usr/local "$REAL_HOME" -maxdepth 6 -name 'kotlin-compiler*.jar' 2>/dev/null | head -n 1)"
+            if [ -n "$FOUND" ]; then KOTLIN_LIBS="$(dirname "$FOUND")"; fi
+          fi
           export KOTLIN_LIBS
           # Validate against the runner's OWN contract (all eight jar families),
           # so a partial lib/ fails here with a precise message, not inside the
@@ -247,9 +292,13 @@ steps:
       # `samples` job. It runs BEFORE the bridge push, so a red gate cannot reach
       # the hub (and `publish` re-checks the descriptor matrix).
       - python3 scripts/sample_runner.py accept-all --strict
-      # Keychain prefs/keychain cleanup is handled by the EXIT trap installed
-      # above, so it runs even when this gate is red (or the step is killed
-      # before this line).
+      # Restore the shared agent's REAL keychain preferences immediately after
+      # the gate: nothing below touches the keychain, and keeping the window
+      # (during which a desktop process could write into the ephemeral keychain
+      # that is then deleted) as short as possible matters on a shared Mac.
+      # Disarming the trap keeps this exactly-once; if the gate is red the step
+      # aborts and the EXIT trap performs the same idempotent restore.
+      - restore_prefs && trap - EXIT
       # push delivery staging to the zero-credential Samba bridge (guest mount).
       # /tmp survives between workflows on the local backend, so drop a stale
       # mount point first — otherwise mount_smbfs fails with "already mounted"
