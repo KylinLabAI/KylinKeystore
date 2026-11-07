@@ -35,7 +35,7 @@ No `fail()` placeholder, no dead subcommand.
 
 ### Languages (`--lang`)
 
-Full value set: `rust cpp python go swift dart node js-lite java kotlin`.
+Full value set: `rust cpp python go swift dart node js-lite java kotlin arkts`.
 
 | `--lang` | `build` produces | `test` runs | Asset token |
 |---|---|---|---|
@@ -49,6 +49,7 @@ Full value set: `rust cpp python go swift dart node js-lite java kotlin`.
 | `js-lite` | `jslite-any` wrapper (JS sources **+ the compiled wasm core module**) | builds the wasm module, `npm run build` in `wrappers/node` (the conformance host adapter), `npm test` in `wrappers/js-lite`, conformance | `jslite` |
 | `java` | `java-any` wrapper | conformance only | `java` |
 | `kotlin` | `kotlin-any` wrapper | conformance only | `kotlin` |
+| `arkts` | `arkts-ohos-arm64` wrapper (`.ets` facade + prebuilt NAPI module **+ the core `.so` from the ohos-arm64 slice is a separate asset**) | no host suite: the binding is exercised on device (E2E-23) | `arkts` |
 
 Tokens follow `app-release-build-script-creator/references/lang-token-map.md`: the store slot grammar
 allows only lowercase letters and digits, so `cpp` must be `cplusplus` (never `c++`) and the plain-JS
@@ -126,17 +127,19 @@ These are the repo-specific decisions a reader of `build.py` should not have to 
 - **The local direct-connect hint points at the staged slice.** After a build the script prints
   `KYLINKEYSTORE_LIB=build/<p>/<c>/stage/core/lib` — the directory holding the built shared
   library (plus its static sibling) that every wrapper and conformance runner can load directly.
-- **`linux-arm64` / ohos are not producible; the mobile slices are host-gated.** Mobile wrappers
-  exist now, so `ios-arm64` / `android-arm64` are in `PRODUCIBLE_PLATFORMS` — but they still need a
-  real cross toolchain: `mobile_toolchain_env()` requires `xcrun --sdk iphoneos` + a `darwin` host for
-  iOS (the slice is static, wrapped by `xcodebuild -create-xcframework`), and an NDK
+- **`linux-arm64` is not producible; every other platform with a binding is.** Mobile/OHOS wrappers
+  exist now, so `ios-arm64`, `android-arm64` and `ohos-arm64` are in `PRODUCIBLE_PLATFORMS` — but they
+  still need a real cross toolchain: `mobile_toolchain_env()` requires `xcrun --sdk iphoneos` + a
+  `darwin` host for iOS (the slice is static, wrapped by `xcodebuild -create-xcframework`), an NDK
   (`ANDROID_NDK_HOME`, else newest `$ANDROID_HOME/ndk/*`) plus the `aarch64-linux-android` linker for
-  Android. On Windows the NDK's `*.cmd` shim is preferred (the extension-less file is a shell script
-  and fails with os error 193). A missing toolchain fails with that exact reason at build time.
-  `linux-arm64` and `ohos-arm64` have no wrapper yet, so `resolve_platform()` still rejects those
-  slugs at *argument* time with a one-line reason (`PRODUCIBLE_PLATFORMS`) instead of dying mid-build.
-  `wasm32` follows the same rule: it is an internal build-time Rust target for the js-lite package
-  (`build_wasm_core` + `WASM_TRIPLE`), never a `--platform` slug and never a slot (Engine §3).
+  Android, and — for OHOS — the OHOS NDK (`<sdk>/native` with `llvm/` + `sysroot/`) discovered from
+  `OHOS_SDK_ROOT`, `DEVECO_SDK_HOME`, `DevEcoSdkRoot`, `DevEcoRoot` or `OHOS_NDK_HOME`, plus the
+  `aarch64-unknown-linux-ohos` rust target. On Windows the NDK's `*.cmd` shim is preferred (the
+  extension-less file is a shell script and fails with os error 193). A missing toolchain fails with
+  that exact reason at build time. `linux-arm64` has no wrapper yet, so `resolve_platform()` still
+  rejects it at *argument* time with a one-line reason (`PRODUCIBLE_PLATFORMS`) instead of dying
+  mid-build. `wasm32` follows the same rule: it is an internal build-time Rust target for the js-lite
+  package (`build_wasm_core` + `WASM_TRIPLE`), never a `--platform` slug and never a slot (Engine §3).
 - **`PACKAGE_SOURCES = ("pkg",)`** — the core slice and every wrapper are already wrapped into
   version-stamped tarballs in `pkg/`, so `package` must not re-collect the intermediate `.dylib` /
   `.so` / `.a` sitting in `bin`/`lib`.
@@ -147,12 +150,19 @@ These are the repo-specific decisions a reader of `build.py` should not have to 
 - **A local `publish` needs a converged `build/dist/`.** `_assert_release_completeness` (U-4) fails on
   any missing `EXPECTED_RELEASE_SLOTS` entry **regardless of `--strict`**, because a partial release
   would ship an SDK without a platform or a binding. So `publish` on one machine only succeeds after
-  the four core slices and nine wrappers have been gathered into `build/dist/` — which is what the CI
-  convergence step does. The gate is why the accidental-partial-release class of defect cannot happen
-  silently.
-- **`EXPECTED_RELEASE_SLOTS` = 13** (4 core slices + 9 thin wrappers): `darwin-x64`, `darwin-arm64`,
-  `linux-x64`, `windows-x64`, `cplusplus-any`, `python-any`, `go-any`, `swift-any`, `dart-any`,
-  `js-any`, `jslite-any`, `java-any`, `kotlin-any`.
+  the five core slices, nine compiler-free wrappers and the platform-bound `arkts-ohos-arm64` wrapper
+  have been gathered into `build/dist/` — which is what the CI convergence step does. The gate is why
+  the accidental-partial-release class of defect cannot happen silently.
+- **`EXPECTED_RELEASE_SLOTS` = 15** (5 core slices + 9 thin `-any` wrappers + `arkts-ohos-arm64`):
+  `darwin-x64`, `darwin-arm64`, `linux-x64`, `windows-x64`, `ohos-arm64`, `cplusplus-any`,
+  `python-any`, `go-any`, `swift-any`, `dart-any`, `js-any`, `jslite-any`, `java-any`, `kotlin-any`,
+  `arkts-ohos-arm64`.
+- **`arkts` is the one platform-bound wrapper.** ArkTS cannot compile native glue at app-build time,
+  so `stage_wrapper_arkts` compiles `napi/kylinkeystore_napi.c` with the OHOS NDK clang and ships the
+  resulting `libs/arm64-v8a/libkylinkeystore_arkts.so` in a har-shaped package. It links against the
+  **core slice's** `libkylinkeystore.so` (never a copy of it), so the wrapper stays thin. Staging is
+  refused on every platform other than `ohos-arm64`, and `_assert_thin` (which only inspects `-any`
+  packages) does not apply to it by design; the core `.so` still ships only in its own slice.
 - **`js-lite` is the one wrapper whose package carries a compiled artifact.** A browser cannot load a
   native addon, so `stage_wrapper_any` compiles `core/` for `wasm32-unknown-unknown`
   (`build_wasm_core`) and copies the module into the staging package as `<product>.wasm`. This is still

@@ -1,0 +1,11 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "KylinKeystore OHOS ArkTS entry module",
+  "main": "",
+  "author": "KylinLab",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@kylinlab/kylinkeystore": "file:../../../../wrappers/arkts"
+  }
+}

@@ -79,6 +79,7 @@ HOST_SAMPLES["darwin-x64"] = HOST_SAMPLES["darwin-arm64"]
 # Deferred on hosts without the toolchain (never silently treated as green).
 TOOLCHAIN_BLOCKERS = {
     "swift": "Swift toolchain absent (macOS/Xcode)",
+    "arkts": "OHOS device/emulator required — no hdc target is attached",
 }
 
 

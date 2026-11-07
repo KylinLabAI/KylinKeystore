@@ -86,8 +86,8 @@ if err == nil {
 }
 ```
 
-Python, Node.js, Java, Kotlin, C++, Dart, and Swift consumers use their
-wrapper under `wrappers/` — per-language usage in
+Python, Node.js, Java, Kotlin, C++, Dart, Swift, js-lite (WASM) and OHOS ArkTS
+consumers use their wrapper under `wrappers/` — per-language usage in
 [`wrappers/README.md`](wrappers/README.md).
 
 Any language without a wrapper calls the C ABI directly; the value is written

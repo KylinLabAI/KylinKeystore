@@ -1,0 +1,11 @@
+{
+  "module": {
+    "name": "kylinkeystore",
+    "type": "har",
+    "deviceTypes": [
+      "default",
+      "tablet",
+      "phone"
+    ]
+  }
+}

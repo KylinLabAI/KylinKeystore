@@ -19,7 +19,9 @@ mod backend;
 mod error;
 #[cfg(any(target_os = "ios", target_os = "android"))]
 mod mobile;
-#[cfg(any(target_os = "linux", all(test, unix)))]
+#[cfg(target_env = "ohos")]
+mod ohos;
+#[cfg(all(any(target_os = "linux", all(test, unix)), not(target_env = "ohos")))]
 mod pass;
 mod secret;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -41,7 +43,7 @@ pub const BACKEND_NAME: &str = "os-keystore";
 pub const SERVICE: &str = "kylinkeystore";
 
 use backend::Backend;
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 use error::map_keyring_err;
 
 /// Trace clock start. `Instant::now()` has no implementation on
@@ -62,7 +64,7 @@ fn trace_elapsed_ms(started: Option<std::time::Instant>) -> u64 {
     started.map_or(0, |start| start.elapsed().as_millis() as u64)
 }
 
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 fn keyring_set(name: &str, value: &str) -> Result<(), SecretError> {
     keyring::Entry::new(SERVICE, name)
         .map_err(|e| map_keyring_err(name, e))
@@ -78,13 +80,15 @@ pub fn set(name: &str, value: &str) -> Result<(), SecretError> {
     let started = trace_start();
     tracing::debug!(target: "kylinkeystore", op = "set", secret_name = name, "enter");
     let result = match backend::current() {
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         Backend::Keyring => keyring_set(name, value),
         #[cfg(any(target_os = "ios", target_os = "android"))]
         Backend::Mobile => mobile::set(name, value),
+        #[cfg(target_env = "ohos")]
+        Backend::Ohos => ohos::set(name, value),
         #[cfg(target_arch = "wasm32")]
         Backend::Host => wasm_host::set(name, value),
-        #[cfg(any(target_os = "linux", all(test, unix)))]
+        #[cfg(all(any(target_os = "linux", all(test, unix)), not(target_env = "ohos")))]
         Backend::Pass => pass::set(name, value),
     };
     tracing::debug!(
@@ -95,7 +99,7 @@ pub fn set(name: &str, value: &str) -> Result<(), SecretError> {
     result
 }
 
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 fn keyring_get(name: &str) -> Result<Option<RedactedSecret>, SecretError> {
     keyring::Entry::new(SERVICE, name)
         .map_err(|e| map_keyring_err(name, e))
@@ -111,13 +115,15 @@ pub fn get(name: &str) -> Result<Option<RedactedSecret>, SecretError> {
     let started = trace_start();
     tracing::debug!(target: "kylinkeystore", op = "get", secret_name = name, "enter");
     let result = match backend::current() {
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         Backend::Keyring => keyring_get(name),
         #[cfg(any(target_os = "ios", target_os = "android"))]
         Backend::Mobile => mobile::get(name),
+        #[cfg(target_env = "ohos")]
+        Backend::Ohos => ohos::get(name),
         #[cfg(target_arch = "wasm32")]
         Backend::Host => wasm_host::get(name),
-        #[cfg(any(target_os = "linux", all(test, unix)))]
+        #[cfg(all(any(target_os = "linux", all(test, unix)), not(target_env = "ohos")))]
         Backend::Pass => pass::get(name).map(|value| value.map(RedactedSecret::new)),
     };
     tracing::debug!(
@@ -129,7 +135,7 @@ pub fn get(name: &str) -> Result<Option<RedactedSecret>, SecretError> {
     result
 }
 
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 fn keyring_delete(name: &str) -> Result<(), SecretError> {
     keyring::Entry::new(SERVICE, name)
         .map_err(|e| map_keyring_err(name, e))
@@ -145,13 +151,15 @@ pub fn delete(name: &str) -> Result<(), SecretError> {
     let started = trace_start();
     tracing::debug!(target: "kylinkeystore", op = "delete", secret_name = name, "enter");
     let result = match backend::current() {
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         Backend::Keyring => keyring_delete(name),
         #[cfg(any(target_os = "ios", target_os = "android"))]
         Backend::Mobile => mobile::delete(name),
+        #[cfg(target_env = "ohos")]
+        Backend::Ohos => ohos::delete(name),
         #[cfg(target_arch = "wasm32")]
         Backend::Host => wasm_host::delete(name),
-        #[cfg(any(target_os = "linux", all(test, unix)))]
+        #[cfg(all(any(target_os = "linux", all(test, unix)), not(target_env = "ohos")))]
         Backend::Pass => pass::delete(name),
     };
     tracing::debug!(
@@ -162,7 +170,7 @@ pub fn delete(name: &str) -> Result<(), SecretError> {
     result
 }
 
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 fn keyring_exists(name: &str) -> Result<bool, SecretError> {
     keyring::Entry::new(SERVICE, name)
         .map_err(|e| map_keyring_err(name, e))
@@ -181,13 +189,15 @@ pub fn exists(name: &str) -> Result<bool, SecretError> {
     let started = trace_start();
     tracing::debug!(target: "kylinkeystore", op = "exists", secret_name = name, "enter");
     let result = match backend::current() {
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         Backend::Keyring => keyring_exists(name),
         #[cfg(any(target_os = "ios", target_os = "android"))]
         Backend::Mobile => mobile::exists(name),
+        #[cfg(target_env = "ohos")]
+        Backend::Ohos => ohos::exists(name),
         #[cfg(target_arch = "wasm32")]
         Backend::Host => wasm_host::exists(name),
-        #[cfg(any(target_os = "linux", all(test, unix)))]
+        #[cfg(all(any(target_os = "linux", all(test, unix)), not(target_env = "ohos")))]
         Backend::Pass => pass::exists(name),
     };
     tracing::debug!(

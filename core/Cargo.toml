@@ -20,10 +20,10 @@ keyring-core = "1"
 # is ever passed to a log field.
 tracing = "0.1"
 
-[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+[target.'cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))'.dependencies]
 # Cross-platform desktop OS keystore adapter (macOS Keychain / Linux Secret
-# Service / Windows Credential Manager). `keyring` v1 has no iOS/Android store,
-# so mobile builds link the native stores below instead.
+# Service / Windows Credential Manager). `keyring` has no iOS/Android/OHOS
+# store, so those builds use `src/mobile.rs` / `src/ohos.rs` instead.
 keyring = "4"
 
 [target.'cfg(target_os = "ios")'.dependencies]

@@ -56,3 +56,14 @@ local.properties
 # Build-time iOS staging slot for the static slice (never committed; the
 # `Frameworks` tree is also dropped from wrapper packages in build.py).
 wrappers/dart/flutter/ios/Frameworks/
+
+# OHOS / ArkTS: hvigor + ohpm caches and locally copied native libraries.
+# build.py compiles the NAPI module straight from `wrappers/arkts/napi`, so the
+# copies under `libs/arm64-v8a/` exist only for an in-DevEco har/HAP build.
+oh_modules/
+.hvigor/
+.cxx/
+*.har
+*.hap
+wrappers/arkts/libs/arm64-v8a/*.so
+examples/samples/sampleOhosArktsTest/entry/libs/arm64-v8a/*.so

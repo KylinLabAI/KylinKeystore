@@ -1,0 +1,9 @@
+{
+  "name": "sampleohosarktstest",
+  "version": "1.0.0",
+  "description": "KylinKeystore OHOS ArkTS GUI sample",
+  "main": "",
+  "author": "KylinLab",
+  "license": "Apache-2.0",
+  "dependencies": {}
+}
