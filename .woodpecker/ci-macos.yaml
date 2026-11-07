@@ -292,6 +292,64 @@ steps:
       # `samples` job. It runs BEFORE the bridge push, so a red gate cannot reach
       # the hub (and `publish` re-checks the descriptor matrix).
       - python3 scripts/sample_runner.py accept-all --strict
+      # ── JVM conformance jars (java + kotlin rows of the interop matrix) ────
+      # test/runners/conformance.py resolves JNA/gson and the
+      # kotlin-compiler-embeddable runtime closure ONLY from ~/.m2, ~/.gradle
+      # or `KYLINKEYSTORE_EXTRA_JARS`. This agent has the JDK and kotlinc but
+      # (pipeline #11) none of those jars cached, so provision the same pinned
+      # set the GitHub workflow uses and export it. `sample_runner`'s
+      # JNA_JAR/KOTLIN_LIBS is a DIFFERENT contract: a kotlinc `lib/` ships
+      # kotlin-compiler.jar, while conformance invokes the embeddable compiler
+      # through `java -cp`, so those variables cannot satisfy it. Downloads are
+      # skipped when the file already exists, so a re-run costs nothing.
+      - |
+        JAR_DIR="$${TMPDIR:-/tmp}/kylin-ci-jars"
+        mkdir -p "$JAR_DIR"
+        for url in \
+          https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-compiler-embeddable/2.2.20/kotlin-compiler-embeddable-2.2.20.jar \
+          https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.2.20/kotlin-stdlib-2.2.20.jar \
+          https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-reflect/2.2.0/kotlin-reflect-2.2.0.jar \
+          https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-script-runtime/2.2.20/kotlin-script-runtime-2.2.20.jar \
+          https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-daemon-embeddable/2.2.20/kotlin-daemon-embeddable-2.2.20.jar \
+          https://repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.9.0/kotlinx-coroutines-core-jvm-1.9.0.jar \
+          https://repo1.maven.org/maven2/org/jetbrains/annotations/23.0.0/annotations-23.0.0.jar \
+          https://repo1.maven.org/maven2/org/jetbrains/intellij/deps/trove4j/1.0.20200330/trove4j-1.0.20200330.jar \
+          https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.13.0/jna-5.13.0.jar \
+          https://repo1.maven.org/maven2/com/google/code/gson/gson/2.10.1/gson-2.10.1.jar; do
+          name="$${url##*/}"
+          if [ ! -f "$JAR_DIR/$name" ]; then
+            if ! curl -fsSL --retry 3 -o "$JAR_DIR/$name.part" "$url"; then
+              rm -f "$JAR_DIR/$name.part"
+              echo "ERROR: cannot fetch $name; the java/kotlin interop runners cannot start" >&2
+              exit 1
+            fi
+            mv "$JAR_DIR/$name.part" "$JAR_DIR/$name"
+          fi
+        done
+        export KYLINKEYSTORE_EXTRA_JARS="$(ls "$JAR_DIR"/*.jar | paste -sd: -)"
+        echo "JVM conformance jars: $(echo "$KYLINKEYSTORE_EXTRA_JARS" | tr ':' '\n' | wc -l | tr -d ' ')"
+      # ── Swift: conformance runner + XCTest (plan §3.2 / T2) ──────────────
+      # `test --lang swift` runs `swift build` + `swift test` (the wrapper's
+      # XCTest suite) and then the shared conformance runner against the
+      # darwin-x64 core library. It stays INSIDE the ephemeral-keychain window:
+      # both suites read and write the store, so the keychain is load-bearing.
+      - python3 "$SCRIPT" test --platform darwin-x64 --lang swift --strict
+      # ── Full cross-language interop matrix (plan §4.2 E2E-13) ────────────
+      # ALL ten registered languages start a runner; on darwin the harness then
+      # reports the documented R9 skip (macOS Keychain's per-app item access
+      # restriction) instead of a false interop pass. `interop_matrix` returns
+      # "fail" when ANY requested runner failed to start, so a `result=skip` line
+      # is the positive proof that all ten started — and `--strict` alone would
+      # NOT catch a skip. The R9 reason is asserted verbatim.
+      - |
+        if ! OUT="$(python3 test/runners/e2e.py --lang rust,cpp,python,go,swift,dart,node,js-lite,java,kotlin --mode packaged --no-build --case E2E-13 --strict 2>&1)"; then
+          echo "$OUT"; exit 1
+        fi
+        echo "$OUT"
+        echo "$OUT" | grep -q 'e2e=E2E-13 result=skip reason=macOS Keychain is per-app (plan R9)' || {
+          echo "ERROR: E2E-13 did not reach the documented R9 skip; a runner did not start or the case claimed a pass" >&2
+          exit 1
+        }
       # Restore the shared agent's REAL keychain preferences immediately after
       # the gate: nothing below touches the keychain, and keeping the window
       # (during which a desktop process could write into the ephemeral keychain

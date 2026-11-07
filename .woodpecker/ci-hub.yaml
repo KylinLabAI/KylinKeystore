@@ -132,6 +132,63 @@ steps:
       - cp -r "$BRIDGE/macos/dist/." build/dist/
       - cp -r "$BRIDGE/windows/dist/." build/dist/
       - ls -l build/dist/
+      # ── E2E-17: Linux fails closed with no Secret Service and no `pass` ───
+      # (plan §4.2 E2E-17). The hub image HAS `pass` on PATH, so the required
+      # SESSION is constructed explicitly: a minimal PATH holding only the
+      # binaries the probe needs makes `shutil.which("pass")` return None for
+      # the harness AND leaves the core no password-store binary either. The
+      # child inherits this PATH through python_env(), and dbus-run-session
+      # still finds dbus-daemon because it is linked into the same directory.
+      # `--strict` alone cannot prove this ran: E2E-17 is a SKIP-ALLOWED case,
+      # so "host has pass" / "no dbus-run-session" would exit 0 as well. The
+      # result line is therefore asserted, and a skip is a hard failure here.
+      - |
+        MINBIN="$(mktemp -d)"
+        for tool in python3 dbus-run-session dbus-daemon; do
+          SRC="$(command -v "$tool" || true)"
+          if [ -z "$SRC" ]; then
+            echo "ERROR: $tool is not on the hub image; the E2E-17 no-keyring session cannot be built" >&2
+            exit 1
+          fi
+          ln -s "$SRC" "$MINBIN/$tool"
+        done
+        echo "E2E-17 session: pass visible = $(PATH="$MINBIN" python3 -c 'import shutil; print(bool(shutil.which("pass")))')"
+        if ! OUT="$(PATH="$MINBIN" python3 test/runners/e2e.py --lang python --mode packaged --no-build --case E2E-17 --strict 2>&1)"; then
+          echo "$OUT"; exit 1
+        fi
+        echo "$OUT"
+        echo "$OUT" | grep -q 'e2e=E2E-17 result=pass' || {
+          echo "ERROR: E2E-17 did not execute: a skip means the no-keyring session was not proven" >&2
+          exit 1
+        }
+      # ── E2E-21: CGO_ENABLED=0 Go build fails closed (plan §4.2 R5) ────────
+      # The hub carries no Go toolchain (verified by probe #24/#26), so install
+      # the distro's golang-go. That install is system-wide, not per-step (apt
+      # has no step scope); it is idempotent because the check skips it once Go
+      # is present. Probe #24 ran as root on this host, which is what apt needs,
+      # and probe #26 measured the install as Go 1.22.2 — the version
+      # `wrappers/go/go.mod` declares.
+      # The probe builds a throwaway module whose wrapper has no third-party
+      # dependencies, so no module download is required (GOPROXY=off is safe).
+      # E2E-21 is also skip-allowed ("no `go` on PATH"), so assert the actual
+      # result instead of trusting the exit code.
+      - |
+        if ! command -v go >/dev/null 2>&1; then
+          if ! command -v apt-get >/dev/null 2>&1; then
+            echo "ERROR: hub has neither Go nor apt-get; cannot run E2E-21" >&2
+            exit 1
+          fi
+          apt-get install -y -qq --no-install-recommends golang-go
+        fi
+        go version
+        if ! OUT="$(python3 test/runners/e2e.py --lang python --mode packaged --no-build --case E2E-21 --strict 2>&1)"; then
+          echo "$OUT"; exit 1
+        fi
+        echo "$OUT"
+        echo "$OUT" | grep -q 'e2e=E2E-21 result=pass' || {
+          echo "ERROR: E2E-21 did not execute: a skip means the no-cgo probe was not run" >&2
+          exit 1
+        }
       # KylinArtifacts tooling (kyart.py) — cloned outside the worktree. The
       # script resolves the CLI from KYLINARTIFACTS_DIR/scripts/kyart.py and
       # HARD-FAILS when it is absent. Idempotent: /tmp survives between workflows
