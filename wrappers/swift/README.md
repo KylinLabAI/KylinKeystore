@@ -50,14 +50,19 @@ swift/
 cd wrappers/swift
 swift build                       # build the library
 swift test                        # end-to-end tests against the OS keystore
-swift run kylinkeystore-conformance-runner   # JSON-lines RPC process
+swift build -c release --product kylinkeystore-conformance-runner   # the RPC process
+.build/release/kylinkeystore-conformance-runner                     # run the built binary
 ```
+
+`swift run` is not used for the conformance runner: SwiftPM writes its build
+log to the same stdout the JSON-lines protocol uses, so the orchestrator builds
+first and launches the binary.
 
 ## Status
 
 | Item | State |
 |------|-------|
 | Sources (wrapper + runner + tests) | Delivered |
-| `swift build` / `swift test` | **Deferred** — no `swiftc` on the Windows dev host (documented, not run) |
-| Conformance registration in `test/runners/conformance.py` | Not registered — runner is protocol-compatible; add `"swift": swift_runner` on a host with Swift |
+| Conformance registration in `test/runners/conformance.py` | **Registered** — `swift build -c release --product kylinkeystore-conformance-runner` then the built binary (never `swift run`, whose build log would mix into the JSON-lines stdout) |
+| `swift build` / `swift test` / conformance run | **Deferred** — no `swiftc` on the Windows dev host; run `python scripts/build.py test --lang swift --strict` on macOS/Linux |
 | Windows runtime loader | Fail-closed stub (see Design) |

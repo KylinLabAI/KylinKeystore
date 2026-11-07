@@ -164,12 +164,12 @@ WRAPPER_TOKENS = {
 }
 
 # Languages `test/runners/conformance.py` drives (its `RUNNERS` table is the
-# authority). `swift` is absent: that wrapper has no JSON-lines runner, and its
-# coverage comes from `swift test` (see test_swift). `cmd_test` filters the
-# selected languages down to this set before spawning the orchestrator, so a
-# language the suite cannot drive is skipped LOUDLY instead of failing the gate
-# with an argparse "invalid choice" after every unit suite already passed.
-CONFORMANCE_LANGS = ("rust", "go", "python", "dart", "cpp", "java", "kotlin", "node")
+# authority). `cmd_test` filters the selected languages down to this set before
+# spawning the orchestrator, so a language the suite cannot drive is skipped
+# LOUDLY instead of failing the gate with an argparse "invalid choice" after
+# every unit suite already passed.
+CONFORMANCE_LANGS = ("rust", "go", "python", "dart", "cpp", "java", "kotlin",
+                     "node", "swift")
 
 # Engine §3: Rust triple per producible platform slug. The target is always pinned
 # explicitly (`--target <triple>`), never inferred from the runner's host arch.
