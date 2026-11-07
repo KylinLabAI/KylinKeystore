@@ -43,3 +43,13 @@ __pycache__/
 # root-level dist/ was deleted in favour of this one root — a second live
 # artifact root keeps `clean` from ever fully cleaning.
 /build/
+
+# Sample / Gradle / Flutter package build outputs. Flutter and Gradle create a
+# `build/` next to every package (the root /build/ rule did not cover them),
+# plus machine-local SDK pointers and generated platform scaffolding.
+**/build/
+**/Flutter/ephemeral/
+local.properties
+.kotlin/
+*.apk
+*.aab

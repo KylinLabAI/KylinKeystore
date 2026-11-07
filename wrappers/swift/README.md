@@ -43,6 +43,13 @@ swift/
   toolchain, so a WinSDK `LoadLibraryW` loader could not be compiled or
   reviewed against a real environment; a clear failure beats unverifiable
   code. macOS and Linux use `dlopen`/`dlsym`.
+- **iOS**: `#if os(iOS)` bypasses the loader entirely. iOS apps cannot
+  `dlopen` a library bundled with the app, so the core ships as a **static
+  slice** (`build/ios-arm64/<config>/lib/libkylinkeystore.a`, wrapped in an
+  `.xcframework` by `scripts/build.py`) and the app links it. The wrapper
+  resolves the six C-ABI symbols directly from the app's bridging header
+  (`#import <kylinkeystore.h>`) and treat the handle as a sentinel.
+  `KYLINKEYSTORE_LIB` / `KYLINKEYSTORE_DIR` do not apply there.
 
 ## Commands
 
@@ -65,4 +72,5 @@ first and launches the binary.
 | Sources (wrapper + runner + tests) | Delivered |
 | Conformance registration in `test/runners/conformance.py` | **Registered** — `swift build -c release --product kylinkeystore-conformance-runner` then the built binary (never `swift run`, whose build log would mix into the JSON-lines stdout) |
 | `swift build` / `swift test` / conformance run | **Deferred** — no `swiftc` on the Windows dev host; run `python scripts/build.py test --lang swift --strict` on macOS/Linux |
+| iOS static-slice path (`#if os(iOS)`) | **Delivered, compile deferred** — needs a macOS host with Xcode to link `libkylinkeystore.a`, build the app, and run `sampleIOSSwiftTest` |
 | Windows runtime loader | Fail-closed stub (see Design) |

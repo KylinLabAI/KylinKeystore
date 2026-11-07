@@ -88,8 +88,10 @@ Core input: it extracts the packaged slice (`build/<host>/<config>/pkg/*-<host>.
 under `build/samples/<host>/<config>/vendor/`; the repo-local `stage/core` slice
 is the documented fallback. The js-lite sample consumes the packaged
 `jslite-any` module. Runtime artifacts stay under `build/samples/` (covered by
-the existing `/build/` ignore rule). Deferred host/toolchain items are listed in
-`examples/samples/README.md`.
+the existing `/build/` ignore rule). A sample whose `build.json` carries a
+`deferred` entry (`"default"` or a host slug) is listed but refused at build
+time with that blocker instead of failing mid-build — mobile samples use this.
+Deferred host/toolchain items are listed in `examples/samples/README.md`.
 
 ## Recorded decisions
 
@@ -124,10 +126,16 @@ These are the repo-specific decisions a reader of `build.py` should not have to 
 - **The local direct-connect hint points at the staged slice.** After a build the script prints
   `KYLINKEYSTORE_LIB=build/<p>/<c>/stage/core/lib` — the directory holding the built shared
   library (plus its static sibling) that every wrapper and conformance runner can load directly.
-- **`linux-arm64` / mobile / ohos are not producible.** This repo has no mobile or ohos wrapper, so
-  `resolve_platform()` rejects those slugs at *argument* time with a one-line reason
-  (`PRODUCIBLE_PLATFORMS`) instead of dying mid-build on a missing toolchain. `wasm32` follows the
-  same rule: it is an internal build-time Rust target for the js-lite package
+- **`linux-arm64` / ohos are not producible; the mobile slices are host-gated.** Mobile wrappers
+  exist now, so `ios-arm64` / `android-arm64` are in `PRODUCIBLE_PLATFORMS` — but they still need a
+  real cross toolchain: `mobile_toolchain_env()` requires `xcrun --sdk iphoneos` + a `darwin` host for
+  iOS (the slice is static, wrapped by `xcodebuild -create-xcframework`), and an NDK
+  (`ANDROID_NDK_HOME`, else newest `$ANDROID_HOME/ndk/*`) plus the `aarch64-linux-android` linker for
+  Android. On Windows the NDK's `*.cmd` shim is preferred (the extension-less file is a shell script
+  and fails with os error 193). A missing toolchain fails with that exact reason at build time.
+  `linux-arm64` and `ohos-arm64` have no wrapper yet, so `resolve_platform()` still rejects those
+  slugs at *argument* time with a one-line reason (`PRODUCIBLE_PLATFORMS`) instead of dying mid-build.
+  `wasm32` follows the same rule: it is an internal build-time Rust target for the js-lite package
   (`build_wasm_core` + `WASM_TRIPLE`), never a `--platform` slug and never a slot (Engine §3).
 - **`PACKAGE_SOURCES = ("pkg",)`** — the core slice and every wrapper are already wrapped into
   version-stamped tarballs in `pkg/`, so `package` must not re-collect the intermediate `.dylib` /

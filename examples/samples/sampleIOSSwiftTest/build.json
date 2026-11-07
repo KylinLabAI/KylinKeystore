@@ -1,0 +1,10 @@
+{
+  "name": "sampleIOSSwiftTest",
+  "platform": "ios",
+  "language": "swift",
+  "form": "gui",
+  "entry": "Sources/ContentView.swift",
+  "deferred": {
+    "default": "requires macOS with Xcode and the iOS SDK. Produce the slice with `python3 scripts/build.py build --platform ios-arm64`, then `bash stage.sh` and build with Xcode/XcodeGen; no Xcode or Swift toolchain exists on this host, and no simulator is booted by its verification."
+  }
+}

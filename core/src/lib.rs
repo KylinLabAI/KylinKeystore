@@ -3,7 +3,8 @@
 //! This crate is the **only** layer that talks to the OS keystore (macOS
 //! Keychain / Linux Secret Service / Windows Credential Manager, via the
 //! `keyring` adapter; on Linux, the `pass` CLI when no Secret Service is
-//! reachable). Rust consumers depend on it directly; every other language
+//! reachable; iOS Keychain / Android Keystore via the native stores in
+//! [`mobile`]). Rust consumers depend on it directly; every other language
 //! reaches it through the C ABI in [`ffi`], whose contract is
 //! `core/include/kylinkeystore.h`.
 //!
@@ -16,6 +17,8 @@
 
 mod backend;
 mod error;
+#[cfg(any(target_os = "ios", target_os = "android"))]
+mod mobile;
 #[cfg(any(target_os = "linux", all(test, unix)))]
 mod pass;
 mod secret;
@@ -23,6 +26,8 @@ mod secret;
 mod wasm_host;
 
 pub mod ffi;
+#[cfg(target_os = "android")]
+pub mod jni_bridge;
 
 pub use error::SecretError;
 pub use secret::RedactedSecret;
@@ -36,6 +41,7 @@ pub const BACKEND_NAME: &str = "os-keystore";
 pub const SERVICE: &str = "kylinkeystore";
 
 use backend::Backend;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 use error::map_keyring_err;
 
 /// Trace clock start. `Instant::now()` has no implementation on
@@ -56,6 +62,7 @@ fn trace_elapsed_ms(started: Option<std::time::Instant>) -> u64 {
     started.map_or(0, |start| start.elapsed().as_millis() as u64)
 }
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn keyring_set(name: &str, value: &str) -> Result<(), SecretError> {
     keyring::Entry::new(SERVICE, name)
         .map_err(|e| map_keyring_err(name, e))
@@ -71,7 +78,10 @@ pub fn set(name: &str, value: &str) -> Result<(), SecretError> {
     let started = trace_start();
     tracing::debug!(target: "kylinkeystore", op = "set", secret_name = name, "enter");
     let result = match backend::current() {
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Backend::Keyring => keyring_set(name, value),
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        Backend::Mobile => mobile::set(name, value),
         #[cfg(target_arch = "wasm32")]
         Backend::Host => wasm_host::set(name, value),
         #[cfg(any(target_os = "linux", all(test, unix)))]
@@ -85,6 +95,7 @@ pub fn set(name: &str, value: &str) -> Result<(), SecretError> {
     result
 }
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn keyring_get(name: &str) -> Result<Option<RedactedSecret>, SecretError> {
     keyring::Entry::new(SERVICE, name)
         .map_err(|e| map_keyring_err(name, e))
@@ -100,7 +111,10 @@ pub fn get(name: &str) -> Result<Option<RedactedSecret>, SecretError> {
     let started = trace_start();
     tracing::debug!(target: "kylinkeystore", op = "get", secret_name = name, "enter");
     let result = match backend::current() {
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Backend::Keyring => keyring_get(name),
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        Backend::Mobile => mobile::get(name),
         #[cfg(target_arch = "wasm32")]
         Backend::Host => wasm_host::get(name),
         #[cfg(any(target_os = "linux", all(test, unix)))]
@@ -115,6 +129,7 @@ pub fn get(name: &str) -> Result<Option<RedactedSecret>, SecretError> {
     result
 }
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn keyring_delete(name: &str) -> Result<(), SecretError> {
     keyring::Entry::new(SERVICE, name)
         .map_err(|e| map_keyring_err(name, e))
@@ -130,7 +145,10 @@ pub fn delete(name: &str) -> Result<(), SecretError> {
     let started = trace_start();
     tracing::debug!(target: "kylinkeystore", op = "delete", secret_name = name, "enter");
     let result = match backend::current() {
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Backend::Keyring => keyring_delete(name),
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        Backend::Mobile => mobile::delete(name),
         #[cfg(target_arch = "wasm32")]
         Backend::Host => wasm_host::delete(name),
         #[cfg(any(target_os = "linux", all(test, unix)))]
@@ -144,6 +162,7 @@ pub fn delete(name: &str) -> Result<(), SecretError> {
     result
 }
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn keyring_exists(name: &str) -> Result<bool, SecretError> {
     keyring::Entry::new(SERVICE, name)
         .map_err(|e| map_keyring_err(name, e))
@@ -162,7 +181,10 @@ pub fn exists(name: &str) -> Result<bool, SecretError> {
     let started = trace_start();
     tracing::debug!(target: "kylinkeystore", op = "exists", secret_name = name, "enter");
     let result = match backend::current() {
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Backend::Keyring => keyring_exists(name),
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        Backend::Mobile => mobile::exists(name),
         #[cfg(target_arch = "wasm32")]
         Backend::Host => wasm_host::exists(name),
         #[cfg(any(target_os = "linux", all(test, unix)))]

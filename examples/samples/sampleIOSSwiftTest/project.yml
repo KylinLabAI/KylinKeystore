@@ -1,0 +1,37 @@
+name: sampleIOSSwiftTest
+
+options:
+  bundleIdPrefix: ai.kylinlab
+  deploymentTarget:
+    iOS: "16.0"
+
+targets:
+  sampleIOSSwiftTest:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      # The Swift wrapper is shared with the desktop package; on iOS it uses
+      # the direct-symbol path (`#if os(iOS)` in KylinKeystore.swift).
+      - path: ../../wrappers/swift/Sources/KylinKeystore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ai.kylinlab.sampleiosswifttest
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/BridgingHeader.h
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/vendor/include"
+        LIBRARY_SEARCH_PATHS:
+          - "$(SRCROOT)/vendor/lib"
+        OTHER_LDFLAGS:
+          - "-lkylinkeystore"
+          - "-framework"
+          - "Security"
+          - "-framework"
+          - "CoreFoundation"
+        CODE_SIGN_STYLE: Automatic
+    info:
+      path: Info.plist
+      properties:
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait

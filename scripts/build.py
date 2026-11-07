@@ -181,15 +181,25 @@ CORE_TRIPLES = {
     "darwin-arm64": "aarch64-apple-darwin",
     "linux-x64": "x86_64-unknown-linux-gnu",
     "windows-x64": "x86_64-pc-windows-msvc",
+    "ios-arm64": "aarch64-apple-ios",
+    "android-arm64": "aarch64-linux-android",
 }
 
-# The shared/static core library each platform slice ships.
+# The shared/static core library each platform slice ships. iOS has no
+# loadable dylib for an app extension/sandboxed app, so `ios-arm64` is a
+# static-only slice (`.a` linked into the app, optionally wrapped in a
+# generated `.xcframework`).
 CORE_LIBS = {
     "darwin-x64": ("libkylinkeystore.dylib", "libkylinkeystore.a"),
     "darwin-arm64": ("libkylinkeystore.dylib", "libkylinkeystore.a"),
     "linux-x64": ("libkylinkeystore.so", "libkylinkeystore.a"),
     "windows-x64": ("kylinkeystore.dll", "kylinkeystore.lib"),
+    "ios-arm64": ("libkylinkeystore.a", "libkylinkeystore.a"),
+    "android-arm64": ("libkylinkeystore.so", "libkylinkeystore.a"),
 }
+
+# Slices that ship the static library only (no shared object).
+STATIC_ONLY_SLICES = ("ios-arm64",)
 
 # A wrapper stage copies the wrapper's own tree, dropping only local toolchain
 # caches. `.gitkeep` placeholders are bookkeeping, never package content.
@@ -218,7 +228,8 @@ BUILD_STAGE_ONLY = ("wasm32", "ios-sim-x64", "ios-sim-arm64")
 # cross-compile; this repo only ever produces these slugs. KylinKeystore has no
 # mobile/ohos/wasm wrapper, so those slugs must die at ARGUMENT time with a
 # one-line reason instead of mid-build at a missing toolchain.
-PRODUCIBLE_PLATFORMS = ("any", "darwin-x64", "darwin-arm64", "linux-x64", "windows-x64")
+PRODUCIBLE_PLATFORMS = ("any", "darwin-x64", "darwin-arm64", "linux-x64", "windows-x64",
+                        "ios-arm64", "android-arm64")
 
 
 # Engine §3: host → target matrix (the SOLE authoritative matrix — "if any document
@@ -725,12 +736,17 @@ def copy_tree(src, dst, ignore=None):
 
 
 def core_library(root, platform_slug, config):
-    """Where cargo writes the SHARED core library for one slice (None for unknown slugs)."""
+    """Where cargo writes the core library for one slice (None for unknown slugs).
+
+    For a static-only slice (`ios-arm64`) this is the `.a`; otherwise the
+    shared library every desktop wrapper loads.
+    """
     triple = CORE_TRIPLES.get(platform_slug)
     if not triple:
         return None
-    shared_name = CORE_LIBS[platform_slug][0]
-    return _cargo_target_dir(root) / triple / _profile_for(config) / shared_name
+    name = CORE_LIBS[platform_slug][0] if platform_slug not in STATIC_ONLY_SLICES \
+        else CORE_LIBS[platform_slug][1]
+    return _cargo_target_dir(root) / triple / _profile_for(config) / name
 
 
 # The Web binding is the one wrapper whose package carries a COMPILED artifact:
@@ -760,6 +776,73 @@ def build_wasm_core(root, config):
     return module
 
 
+def _android_api():
+    return os.environ.get("KYLINKEYSTORE_ANDROID_API", "24").strip() or "24"
+
+
+def _android_ndk():
+    """The NDK root: the conventional env vars first, then the newest NDK under
+    `ANDROID_HOME` / `ANDROID_SDK_ROOT`."""
+    for key in ("ANDROID_NDK_HOME", "ANDROID_NDK_ROOT", "ANDROID_NDK"):
+        value = os.environ.get(key, "").strip()
+        if value and Path(value).is_dir():
+            return Path(value)
+    for sdk_key in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        sdk = os.environ.get(sdk_key, "").strip()
+        if not sdk:
+            continue
+        ndk_dir = Path(sdk) / "ndk"
+        if not ndk_dir.is_dir():
+            continue
+        versions = sorted((p for p in ndk_dir.iterdir() if p.is_dir()),
+                          key=lambda p: tuple(int(x) for x in p.name.split(".") if x.isdigit()))
+        if versions:
+            return versions[-1]
+    return None
+
+
+def _host_ndk_tag():
+    return {"darwin": "darwin-x86_64", "linux": "linux-x86_64",
+            "windows": "windows-x86_64"}[host_key()]
+
+
+def mobile_toolchain_env(platform_slug):
+    """Extra cargo environment for one mobile slice; fail closed with the exact blocker."""
+    if platform_slug == "android-arm64":
+        ndk = _android_ndk()
+        if ndk is None:
+            fail("android-arm64 needs the Android NDK: set ANDROID_NDK_HOME (or "
+                 "ANDROID_NDK_ROOT) to the NDK root, or install an NDK under "
+                 "$ANDROID_HOME/ndk, and install the `aarch64-linux-android` rust target")
+        base = (ndk / "toolchains" / "llvm" / "prebuilt" / _host_ndk_tag() / "bin"
+                / ("aarch64-linux-android%s-clang" % _android_api()))
+        # Windows NDK ships an extension-less shell script plus a `.cmd` shim;
+        # cargo can exec the shim but not the script (os error 193). Unix has
+        # the extension-less executable only.
+        candidates = ([base.with_name(base.name + ".cmd"), base]
+                      if host_key() == "windows" else [base])
+        linker = next((c for c in candidates if c.is_file()), None)
+        if linker is None:
+            fail("Android NDK linker not found at %s (set KYLINKEYSTORE_ANDROID_API, "
+                 "default 24)" % base)
+        return {"CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER": str(linker)}
+    if platform_slug == "ios-arm64":
+        if host_key() != "darwin":
+            fail("ios-arm64 requires a macOS host with Xcode (Engine §3 host matrix)")
+        try:
+            probe = subprocess.run(
+                ["xcrun", "--sdk", "iphoneos", "--show-sdk-path"],
+                capture_output=True, text=True, check=False,
+            )
+        except FileNotFoundError:
+            fail("ios-arm64 needs Xcode's `xcrun` on PATH (the iOS SDK is not installed)")
+        if probe.returncode != 0 or not probe.stdout.strip():
+            fail("ios-arm64 needs the iPhoneOS SDK: `xcrun --sdk iphoneos --show-sdk-path` "
+                 "failed (%s)" % probe.stderr.strip())
+        return {"SDKROOT": probe.stdout.strip()}
+    return {}
+
+
 def build_core(root, platform_slug, config):
     """Compile the Rust core for ONE platform slice (Engine §3 / ScriptContract §2.1).
 
@@ -774,10 +857,12 @@ def build_core(root, platform_slug, config):
         fail("no Rust target triple for platform '%s' (known: %s)"
              % (platform_slug, ", ".join(sorted(CORE_TRIPLES))))
     profile = _profile_for(config)
+    env = {"CARGO_TARGET_DIR": str(_cargo_target_dir(root))}
+    env.update(mobile_toolchain_env(platform_slug))
     cmd = ["cargo", "build", "-p", "kylinkeystore", "--locked", "--target", triple]
     if profile == "release":
         cmd.append("--release")
-    run(cmd, cwd=REPO_ROOT, env={"CARGO_TARGET_DIR": str(_cargo_target_dir(root))})
+    run(cmd, cwd=REPO_ROOT, env=env)
     return core_library(root, platform_slug, config)
 
 
@@ -833,6 +918,25 @@ def _sha256_sidecar(path):
     return digest
 
 
+def stage_xcframework(staging, library):
+    """Wrap the static iOS slice into `KylinKeystore.xcframework`.
+
+    Only macOS hosts have `xcodebuild`; elsewhere the `.a` + `include/` stay in
+    the slice and the app links them directly (documented in the iOS sample).
+    """
+    xcodebuild = shutil.which("xcodebuild")
+    if xcodebuild is None:
+        log("  warn: xcframework not generated (xcodebuild not on PATH); "
+            "the .a + include/ remain usable for a direct static link")
+        return
+    output = staging / "lib" / "KylinKeystore.xcframework"
+    if output.exists():
+        rmtree(output)
+    run([xcodebuild, "-create-xcframework", "-library", str(library),
+         "-headers", str(staging / "include"), "-output", str(output)], cwd=REPO_ROOT)
+    log("  xcframework " + str(output.relative_to(staging)))
+
+
 def stage_core_slice(root, platform_slug, config, version):
     """Stage one native core slice: `include/` + `lib/` + in-package metadata -> pkg/*.tar.gz.
 
@@ -849,7 +953,8 @@ def stage_core_slice(root, platform_slug, config, version):
         fail("core library for %s not found at %s — run `build --lang rust --platform %s` first"
              % (platform_slug, library, platform_slug))
     shared_name, static_name = CORE_LIBS[platform_slug]
-    static = library.parent / static_name
+    static_only = platform_slug in STATIC_ONLY_SLICES
+    static = library if static_only else library.parent / static_name
     if not static.is_file():
         if DRY_RUN:
             log("  [dry-run] static core library for %s not built yet — a real build "
@@ -864,8 +969,11 @@ def stage_core_slice(root, platform_slug, config, version):
         (staging / "lib").mkdir(parents=True, exist_ok=True)
     copy2(REPO_ROOT / "core" / "include" / "kylinkeystore.h",
           staging / "include" / "kylinkeystore.h")
-    copy2(library, staging / "lib" / shared_name)
+    if not static_only:
+        copy2(library, staging / "lib" / shared_name)
     copy2(static, staging / "lib" / static_name)
+    if platform_slug == "ios-arm64":
+        stage_xcframework(staging, static)
     # Written LAST so files[] covers every staged file and excludes itself.
     write_product_metadata(staging, platform_slug, version)
     archive = root / "pkg" / asset_name(version, platform_slug, ".tar.gz")
