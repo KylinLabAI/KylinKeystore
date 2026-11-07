@@ -12,10 +12,27 @@ name = "kylinkeystore"
 crate-type = ["lib", "staticlib", "cdylib"]
 
 [dependencies]
-# Cross-platform OS keystore adapter (macOS Keychain / Linux Secret Service /
-# Windows Credential Manager). The only external dependency in the core.
-keyring = "4"
+# Store API without the platform choice. Mobile targets select their own store
+# (see `src/mobile.rs`); desktop keeps the `keyring` adapter below.
+keyring-core = "1"
 # Structured trace events (org logging contract §7: Rust -> tracing). A library
 # only EMITS events; the consuming app installs the subscriber. No secret value
 # is ever passed to a log field.
 tracing = "0.1"
+
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+# Cross-platform desktop OS keystore adapter (macOS Keychain / Linux Secret
+# Service / Windows Credential Manager). `keyring` v1 has no iOS/Android store,
+# so mobile builds link the native stores below instead.
+keyring = "4"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+# Keychain Services, "protected data" store (the only store available to a
+# sandboxed iOS app). Local-only: no iCloud sync.
+apple-native-keyring-store = { version = "1", features = ["protected"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+# Android Keystore + SharedPreferences. Needs the app context through
+# `initializeNdkContext` before the first store call.
+android-native-keyring-store = "1"
+jni = "0.21"

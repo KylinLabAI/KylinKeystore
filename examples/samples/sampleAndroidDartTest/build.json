@@ -1,0 +1,10 @@
+{
+  "name": "sampleAndroidDartTest",
+  "platform": "android",
+  "language": "dart",
+  "form": "gui",
+  "entry": "lib/main.dart",
+  "deferred": {
+    "default": "requires Android SDK + NDK + JDK 17 and an arm64 emulator/device. Stage the slice with `python scripts/build.py build --platform android-arm64 --allow-cross`, then `KYLINKEYSTORE_ANDROID_LIB=<stage>/lib flutter build apk --target-platform android-arm64`. The APK build is runnable on this host; the emulator/in-app E2E-23 run is not."
+  }
+}

@@ -163,12 +163,23 @@ DynamicLibrary _require() {
   final local = _lib;
   if (local != null) return local;
   if (_loadError == null) {
-    final path = _resolvePath();
     try {
-      _lib = DynamicLibrary.open(path);
+      final explicit = Platform.environment['KYLINKEYSTORE_LIB'];
+      if (explicit != null && explicit.isNotEmpty) {
+        _lib = DynamicLibrary.open(explicit);
+      } else if (Platform.isIOS) {
+        // The iOS slice is a static library linked into the Runner binary; the
+        // Dart FFI symbols resolve from the process image (no dlopen in an app).
+        _lib = DynamicLibrary.process();
+      } else if (Platform.isAndroid) {
+        // Packaged by `kylinkeystore_flutter` under `jniLibs/arm64-v8a/`.
+        _lib = DynamicLibrary.open('libkylinkeystore.so');
+      } else {
+        _lib = DynamicLibrary.open(_resolvePath());
+      }
       return _lib!;
     } catch (exc) {
-      _loadError = 'load $path: $exc';
+      _loadError = 'load: $exc';
     }
   }
   throw KylinKeystoreError(codeBackendUnavailable, 'load', _loadError ?? '');

@@ -1,0 +1,10 @@
+{
+  "name": "sampleIOSDartTest",
+  "platform": "ios",
+  "language": "dart",
+  "form": "gui",
+  "entry": "lib/main.dart",
+  "deferred": {
+    "default": "requires macOS with Xcode and the iOS SDK. Stage the slice with `python3 scripts/build.py build --platform ios-arm64`, copy libkylinkeystore.a to wrappers/dart/flutter/ios/Frameworks/, then `flutter build ios`. No Xcode or iOS SDK exists on this host, and no simulator is booted by its verification."
+  }
+}
