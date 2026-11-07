@@ -84,7 +84,10 @@ steps:
       # ios-arm64 is a device slice: Rust links against the iPhoneOS SDK, so the
       # target must be installed; `package` then wraps the static slice into
       # `lib/KylinKeystore.xcframework` (xcodebuild is on this macOS agent).
-      - rustup target add aarch64-apple-ios
+      # The xcframework ALSO carries the two simulator slices (MR !20), built
+      # by `stage_core_slice` during `package`, so their std targets are
+      # required too — without them cargo aborts the ios-arm64 package row.
+      - rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
       # js-lite's package carries the wasm core it compiled below, so the row
       # needs the wasm target too.
       - rustup target add wasm32-unknown-unknown
