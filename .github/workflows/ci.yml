@@ -4,16 +4,21 @@
 # to the in-repo build script `scripts/build.py` — the YAML never inlines a
 # language build command (Engine §4.1 / ScriptContract §6.1).
 #
-# SDK shape (B.4b two-layer model): 15 release slots =
-#   - 4 native core slices (darwin-x64, darwin-arm64, linux-x64, windows-x64),
-#     built by the `--lang rust` rows (the core is the only compiled layer);
+# SDK shape (B.4b two-layer model): 17 release slots =
+#   - 7 native core slices (darwin-x64, darwin-arm64, linux-x64, windows-x64,
+#     ios-arm64, android-arm64, ohos-arm64), built by the `--lang rust` rows
+#     (the core is the only compiled layer). ios-arm64 is a macOS/Xcode cross
+#     target; android-arm64 needs the Android NDK (OD-1);
 #   - 9 compiler-free `<language>-any` wrappers (cplusplus, python, go, swift,
 #     dart, js, jslite, java, kotlin), staged on ONE `platform: any` row.
 #     Staging copies sources + the C header; js-lite additionally compiles the
 #     core to `wasm32-unknown-unknown`, so that row needs Rust + the wasm target.
+#     swift/kotlin/dart are the plan §6 Phase 6 three mobile wrappers: their
+#     mobile packaging (iOS SwiftPM source, Android Gradle library, Flutter
+#     plugin) must be present INSIDE these `-any` assets (publish gate).
 #   - 2 OHOS entries (`ohos-arm64` core + `arkts-ohos-arm64` wrapper), declared
 #     in `EXPECTED_RELEASE_SLOTS` but deferred from CI until an OHOS runner
-#     exists (plan R8). The publish gate requires all 15 (U-4).
+#     exists (plan R8). The publish gate requires all 17 (U-4).
 #
 # Tag separation (critical):
 #   - dispatched vX.Y.Z-rcN tag (pre-release) -> test packages + publish to
@@ -185,7 +190,7 @@ jobs:
       fail-fast: false
       # The matrix carries ONLY `<platform>` — arch→toolchain mapping lives in
       # the script (Engine §4.2). Never let the host arch decide what is built.
-      # Rows 1-4 build the native core slices (`--lang rust`); row 5 stages all
+      # Rows 1-6 build the native core slices (`--lang rust`); row 7 stages all
       # 9 `-any` wrappers. Eight of them need no toolchain; js-lite compiles the
       # core to wasm32, so that row installs Rust + the wasm target.
       #
@@ -205,6 +210,13 @@ jobs:
             langs: rust
           - os: windows-latest
             platform: windows-x64
+            langs: rust
+          # OD-1 mobile core slices (ios: Xcode cross target; Android: NDK).
+          - os: macos-latest
+            platform: ios-arm64
+            langs: rust
+          - os: ubuntu-latest
+            platform: android-arm64
             langs: rust
           - os: ubuntu-latest
             platform: any
@@ -228,6 +240,14 @@ jobs:
       - name: Add wasm32 Rust target (js-lite stage)
         if: contains(matrix.langs, 'js-lite')
         run: rustup target add wasm32-unknown-unknown
+      - name: Add mobile Rust targets (OD-1 core slices)
+        if: matrix.platform == 'ios-arm64' || matrix.platform == 'android-arm64'
+        run: |
+          if [ "${{ matrix.platform }}" = "ios-arm64" ]; then
+            rustup target add aarch64-apple-ios
+          else
+            rustup target add aarch64-linux-android
+          fi
       - name: Restore build cache
         uses: actions/cache@v4
         with:
@@ -484,7 +504,7 @@ jobs:
   # ------------------------------------------------------------------
   # Publish — ONE convergence point: every build row uploads build/dist/* and
   # this job merges them back into build/dist/, so the U-4 completeness gate
-  # inside `publish` sees exactly the 15 declared slots before any store call.
+  # inside `publish` sees exactly the 17 declared slots before any store call.
   # ------------------------------------------------------------------
   publish-test-package:
     name: Publish internal test packages (KylinArtifacts)
@@ -543,7 +563,7 @@ jobs:
       # caller NEVER passes it (Engine §4.4 / PackageConfig §8). The `-rcN`
       # version suffix IS the non-official selector. The U-4 gate inside
       # `publish` fails the job loudly if the converged build/dist/ does not
-      # hold exactly the 15 declared slots. Idempotent: re-dispatching the same
+      # hold exactly the 17 declared slots. Idempotent: re-dispatching the same
       # pre-release tag re-publishes (the publisher replaces the slot).
       - name: Publish to KylinArtifacts (internal QA channel)
         run: |

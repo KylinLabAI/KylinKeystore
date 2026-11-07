@@ -6,7 +6,7 @@
 # The pre-release pipeline is THREE files, because ONE `.woodpecker/<name>.yaml`
 # file is exactly ONE workflow (named after the file) and `labels:` is a
 # workflow-level key — so per-OS fan-out means one file per OS:
-#   ci-macos.yaml    (this file)  darwin/amd64  darwin cores + every -any binding
+#   ci-macos.yaml    (this file)  darwin/amd64  darwin + ios cores + every -any binding
 #   ci-windows.yaml               windows/amd64 windows-x64 core + linux-x64 (WSL2)
 #   ci-hub.yaml                   linux/amd64   gathers the bridge + publishes
 # Their order is enforced by the WORKFLOW-level `depends_on:` in ci-hub.yaml
@@ -42,9 +42,11 @@
 #   there) and by the in-script guard at the top of this step.
 # * Rule 0: every build/package step is ONE call to scripts/build.py.
 # * Platform scope is KylinKeystore's PRODUCIBLE_PLATFORMS minus what the Windows
-#   agent owns: darwin-arm64, darwin-x64 (this host); linux-x64, windows-x64
-#   (ci-windows.yaml). ios-arm64 / android-arm64 / ohos-arm64 are producible but
-#   build-only (no release slot) and have no runner on this track yet.
+#   agent owns: darwin-arm64, darwin-x64, ios-arm64 (this host); linux-x64,
+#   windows-x64, android-arm64, ohos-arm64 + arkts-ohos-arm64 (ci-windows.yaml).
+#   ios-arm64 + android-arm64 are RELEASE slots (OD-1): each is a core slice, and
+#   the three mobile wrappers ride inside their single `swift`/`kotlin`/`dart`
+#   `-any` asset (build.py MOBILE_WRAPPER_MARKERS).
 # * This workflow needs NO secret: it only builds and pushes to the guest share.
 labels: { platform: darwin/amd64 }
 when:
@@ -57,7 +59,7 @@ when:
   # prose and the plain form only in commands that resolve at parse time.
   evaluate: '(RELEASE_TAG + CI_COMMIT_TAG) contains "-rc"'
 steps:
-  # ─── macOS agent: both darwin cores + every -any binding ─────────────────
+  # ─── macOS agent: darwin + ios cores + every -any binding ────────────────
   - name: build-macos
     image: bash
     environment:
@@ -79,19 +81,31 @@ steps:
       # be installed and --allow-cross given. `--lang` is EXPLICIT: the script
       # defaults to `all`, and under --strict an absent toolchain is FATAL.
       - rustup target add aarch64-apple-darwin
+      # ios-arm64 is a device slice: Rust links against the iPhoneOS SDK, so the
+      # target must be installed; `package` then wraps the static slice into
+      # `lib/KylinKeystore.xcframework` (xcodebuild is on this macOS agent).
+      - rustup target add aarch64-apple-ios
+      # js-lite's package carries the wasm core it compiled below, so the row
+      # needs the wasm target too.
+      - rustup target add wasm32-unknown-unknown
       # The `-any` wrappers are PLATFORM-INDEPENDENT and this script only stages
       # them under `--platform any` (a platform build logs
       # "skip [lang]: ... staged by build --platform any --lang <lang>"), so they
       # need their OWN build+package row — bundling them into the darwin-arm64
-      # row silently produced core slices only.
-      - python3 "$SCRIPT" build --platform any --lang cpp,python,go,swift,dart,node,java,kotlin --version "$TAG" --allow-cross --strict
-      - python3 "$SCRIPT" package --platform any --lang cpp,python,go,swift,dart,node,java,kotlin --version "$TAG" --allow-cross --strict
+      # row silently produced core slices only. This row also produces the THREE
+      # mobile wrapper assets (swift/kotlin/dart); `publish` asserts their
+      # mobile packaging content (build.py MOBILE_WRAPPER_MARKERS).
+      - python3 "$SCRIPT" build --platform any --lang cpp,python,go,swift,dart,node,js-lite,java,kotlin --version "$TAG" --allow-cross --strict
+      - python3 "$SCRIPT" package --platform any --lang cpp,python,go,swift,dart,node,js-lite,java,kotlin --version "$TAG" --allow-cross --strict
       - python3 "$SCRIPT" build --platform darwin-arm64 --lang rust --version "$TAG" --allow-cross --strict
       - python3 "$SCRIPT" package --platform darwin-arm64 --version "$TAG" --allow-cross --strict
       # darwin-x64: the core ONLY (every -any binding above is already staged;
       # `--lang rust` keeps this row from re-emitting identical wrapper names).
       - python3 "$SCRIPT" build --platform darwin-x64 --lang rust --version "$TAG" --allow-cross --strict
       - python3 "$SCRIPT" package --platform darwin-x64 --version "$TAG" --allow-cross --strict
+      # ── OD-1 mobile core slice (iOS) ──────────────────────────────────────
+      - python3 "$SCRIPT" build --platform ios-arm64 --lang rust --version "$TAG" --allow-cross --strict
+      - python3 "$SCRIPT" package --platform ios-arm64 --version "$TAG" --allow-cross --strict
       - ls -l build/dist/
       # ── Samples gate (§5.5 macOS x64 row, §6 Phase 6) ─────────────────────
       # This agent is an Intel Mac (`darwin/amd64`), so `sample_runner.py` selects
