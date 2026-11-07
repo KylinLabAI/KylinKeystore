@@ -124,8 +124,12 @@ python test/runners/e2e.py --lang python --case E2E-19
 `build/dist/kylinkeystore-<version>-<host>.tar.gz`, falls back to the repo
 build; `packaged` requires the artifact; `in-process` uses the repo build.
 `--strict` fails on any case that is skipped for a reason that is not one of
-the documented host deferrals above. The harness prints byte lengths, hashes,
-case ids and language names only — never a stored value.
+the documented host deferrals above. Documented deferrals currently are:
+E2E-17 outside Linux (or when `pass` is installed), E2E-21 while R5 is open,
+E2E-22 outside Windows, E2E-20 with an empty `build/dist`, E2E-19 when the
+symbol tool is absent, and E2E-13 on macOS (the Keychain is per-app, plan §7
+R9, until a shared access group is verified). The harness prints byte lengths,
+hashes, case ids and language names only — never a stored value.
 
 CI wiring: each desktop `test` row runs the harness after the script-owned
 suite; `e2e-core` loads the packaged slice through Python plus one native

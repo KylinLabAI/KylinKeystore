@@ -205,7 +205,7 @@ def run_python(script: str, library: Path, extra: dict[str, str] | None = None):
     )
 
 
-def probe_wrong_library(library: Path) -> tuple[bool, str]:
+def probe_wrong_library() -> tuple[bool, str]:
     """E2E-01: a deliberately wrong path must fail closed, not fall back."""
     bogus = temp_dir("bogus") / "does-not-exist" / shared_name()
     script = (
@@ -264,7 +264,7 @@ ks.set(name, sentinel)
 secret = ks.get(name)
 rendered = [str(secret), repr(secret), '%s' % secret, f'{secret!r}']
 assert secret.expose() == sentinel
-assert all(sentinel not in text for text in rendered), rendered
+assert all(sentinel not in text for text in rendered), 'masking failure'
 ks.delete(name)
 print('masked', len(rendered))
 """
@@ -404,6 +404,14 @@ def interop_matrix(
 ) -> tuple[str, str, list[str]]:
     """E2E-13: every writer's value is readable by every other language."""
     started = languages.started()
+    if languages.errors:
+        return "fail", "requested language(s) failed to start: %s" % "; ".join(
+            "%s: %s" % item for item in languages.errors.items()), []
+    if sys.platform == "darwin":
+        # Plan §7 R9: a macOS Keychain item is readable only by the creating
+        # app identity, so cross-binary interop needs a shared access group (or
+        # a same-process-family probe) that this checkout does not provide.
+        return "skip", "macOS Keychain is per-app (plan R9); cross-language matrix unverified", []
     if len(started) < 2:
         return "skip", "need at least two started languages for an interop matrix", []
     failures: list[str] = []
@@ -534,10 +542,40 @@ def error_text_probe(languages: LanguageSet, namespace: str, run_id: str) -> tup
         if SENTINEL in message:
             failures.append((lang, "last_error leaked the value"))
             continue
+        missing = runner.request({"op": "get", "name": name})
+        if missing.get("ok") or missing.get("error") != "not_found":
+            failures.append((lang, "missing get returned %r" % (missing.get("error"),)))
+            continue
         runner.request({"op": "delete", "name": name})
     if failures:
         return "fail", "; ".join("%s: %s" % item for item in failures)[:220]
-    return "pass", "%d languages reject NUL without echoing the value" % len(languages.started())
+    return "pass", "%d languages: invalid_arg + not_found, no value in the text" % len(languages.started())
+
+
+def last_error_text_probe(library: Path, name: str) -> tuple[bool, str]:
+    """E2E-15 at the C ABI: last_error names the entry and the failure kind only."""
+    lib = ctypes.CDLL(str(library))
+    lib.kylinkeystore_get.argtypes = [
+        ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_size_t),
+    ]
+    lib.kylinkeystore_get.restype = ctypes.c_int
+    lib.kylinkeystore_last_error.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+    lib.kylinkeystore_last_error.restype = ctypes.c_int
+
+    out = ctypes.create_string_buffer(16)
+    length = ctypes.c_size_t(0)
+    code = lib.kylinkeystore_get(name.encode("utf-8"), out, len(out), ctypes.byref(length))
+    detail = ctypes.create_string_buffer(512)
+    lib.kylinkeystore_last_error(detail, len(detail))
+    text = detail.value.decode("utf-8", errors="replace")
+    if code != 3:  # not_found
+        return False, "missing get returned ABI code %d, want 3" % code
+    if name not in text:
+        return False, "last_error does not name the entry"
+    if "not found" not in text:
+        return False, "last_error does not name the failure kind"
+    return True, "last_error names the entry and not_found"
 
 
 # -------------------------------------------------------------------------------
@@ -595,10 +633,11 @@ def symbol_parity(library: Path) -> tuple[str, str]:
     """E2E-19: exactly the six C ABI symbols are exported."""
     try:
         found = native_symbols(library)
-    except Exception as exc:  # noqa: BLE001 - a missing dump/nm is a host blocker
-        if sys.platform == "win32":
-            return "skip", str(exc)
-        return "fail", str(exc)
+    except Exception as exc:  # noqa: BLE001 - only a missing tool is a host blocker
+        text = str(exc)
+        if "not found" in text or "No such file" in text:
+            return "skip", text
+        return "fail", text
     missing = sorted(EXPECTED_C_SYMBOLS - found)
     extra = sorted(found - EXPECTED_C_SYMBOLS)
     if missing or extra:
@@ -691,15 +730,18 @@ def artifact_integrity() -> tuple[str, str]:
         checked += 1
     if failures:
         return "fail", "; ".join(failures)[:240]
-    return "pass", "%d assets verified (sidecar + metadata)" % checked
+    return "pass", "verified %d asset(s) (sidecar + metadata)" % checked
 
 
 def fail_closed_linux(library: Path, namespace: str, run_id: str) -> tuple[str, str]:
     """E2E-17: no Secret Service and no pass -> backend_unavailable, no fallback."""
     if not sys.platform.startswith("linux"):
         return "skip", "Linux-only case (no Secret Service / pass on this host)"
-    if shutil.which("dbus-run-session") is None:
+    dbus_run_session = shutil.which("dbus-run-session")
+    if dbus_run_session is None:
         return "skip", "dbus-run-session is not installed"
+    if shutil.which("pass") is not None:
+        return "skip", "the host has `pass`; the no-password-store precondition cannot be proven"
     name = "%s.failclosed.%s" % (namespace, run_id)
     script = "name = %r\n" % name + """
 import sys
@@ -719,10 +761,12 @@ print('backend', ks.backend_name())
 print('codes', ','.join('%s=%s' % item for item in sorted(codes.items())))
 sys.exit(0 if all(code == 'backend_unavailable' for code in codes.values()) else 1)
 """
-    # An empty PATH hides `pass`; dbus-run-session has no Secret Service provider.
-    env = python_env(library, {"PATH": str(Path(sys.executable).parent)})
+    # A fresh D-Bus session has no Secret Service provider, and `pass` was
+    # verified absent above. The environment keeps a normal PATH so
+    # dbus-run-session can exec dbus-daemon.
+    env = python_env(library)
     result = subprocess.run(
-        ["dbus-run-session", sys.executable, "-c", script],
+        [dbus_run_session, sys.executable, "-c", script],
         env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
     if result.returncode != 0:
         return "fail", "no-keyring probe did not fail closed: %s" % _short(result)
@@ -754,6 +798,9 @@ def windows_size_boundary(env: dict[str, str], namespace: str, run_id: str) -> t
                 results.append("%d=round-trip" % size)
             else:
                 error = response.get("error")
+                if size < 2048:
+                    return "fail", "%d-byte value (below the documented limit) failed with %r" % (
+                        size, error)
                 if error not in ("other", "buffer_too_small"):
                     return "fail", "%d-byte value failed with undocumented %r" % (size, error)
                 results.append("%d=%s" % (size, error))
@@ -825,6 +872,11 @@ def main() -> int:
     library, provenance = resolve_library(args.mode, args.no_build)
     env = os.environ.copy()
     env["KYLINKEYSTORE_LIB"] = str(library)
+    # The Rust runner shells out to cargo; keep its output under the single
+    # build root (build/ is gitignored, a stray repo-root target/ is not).
+    env.setdefault(
+        "CARGO_TARGET_DIR",
+        str(REPO_ROOT / "build" / host_slug() / "release" / "obj" / "cargo"))
     print("core: %s (source=%s)" % (library, provenance))
     print("languages: %s" % ", ".join(languages))
 
@@ -833,6 +885,11 @@ def main() -> int:
     missing_cases = sorted(set(FIXTURE_IDS) - set(cases))
     if missing_cases:
         raise SystemExit("fixture is missing cases: %s" % ", ".join(missing_cases))
+    # `namespace_isolation` is run by conformance.py; the E2E harness covers
+    # exists semantics directly in E2E-07. Any other unmapped case is drift.
+    unwired = sorted(set(cases) - set(FIXTURE_IDS) - {"namespace_isolation"})
+    if unwired:
+        raise SystemExit("fixture cases not wired into the E2E harness: %s" % ", ".join(unwired))
 
     results = Results()
     run_id = "%d-%d" % (os.getpid(), time.time_ns())
@@ -854,18 +911,19 @@ def main() -> int:
                 if not language_set.runners:
                     status, detail = "fail", "no language runner started"
                 else:
-                    ok, detail = probe_wrong_library(library)
-                    status = "pass" if ok else "fail"
-                    if language_set.errors:
-                        status, detail = "fail", "; ".join("%s: %s" % item for item in language_set.errors.items())
-            elif case == "E2E-02":
-                bad = []
-                for lang in language_set.started():
-                    response = language_set.runners[lang].request({"op": "backend"})
-                    if not response.get("ok") or response.get("backend") != "os-keystore":
-                        bad.append("%s: %r" % (lang, response))
-                status = "fail" if bad or language_set.errors else "pass"
-                detail = "; ".join(bad)[:220] if bad else "os-keystore on %d languages" % len(language_set.started())
+                    ok, reason = probe_wrong_library()
+                    bad = ["%s: %s" % item for item in language_set.errors.items()]
+                    for lang in language_set.started():
+                        response = language_set.runners[lang].request({"op": "backend"})
+                        if not response.get("ok") or response.get("backend") != "os-keystore":
+                            bad.append("%s: %r" % (lang, response))
+                    if not ok or bad:
+                        status = "fail"
+                        detail = "; ".join(bad)[:220] if bad else reason
+                    else:
+                        status = "pass"
+                        detail = "%s; %d runners loaded and reported os-keystore" % (
+                            reason, len(language_set.started()))
             elif case == "E2E-07":
                 status, detail = exists_probe(language_set, namespace, run_id)
             elif case == "E2E-12":
@@ -879,6 +937,13 @@ def main() -> int:
                 status = "pass" if ok else "fail"
             elif case == "E2E-15":
                 status, detail = error_text_probe(language_set, namespace, run_id)
+                if status == "pass":
+                    ok, text = last_error_text_probe(
+                        library, "%s.errortext.abi.%s" % (namespace, run_id))
+                    if not ok:
+                        status, detail = "fail", text
+                    else:
+                        detail += "; " + text
             elif case == "E2E-16":
                 ok, detail = probe_thread_last_error(
                     library, ("%s.thread.a.%s" % (namespace, run_id),

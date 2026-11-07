@@ -165,13 +165,11 @@ pub unsafe extern "C" fn kylinkeystore_get(
     match get(name) {
         Ok(Some(secret)) => write_out(out_buf, out_cap, out_len, secret.expose().as_bytes()),
         Ok(None) => {
-            record_error(
-                name,
-                &crate::SecretError::Other {
-                    service: name.to_string(),
-                    detail: "no entry".to_string(),
-                },
-            );
+            // The stable kind for this path is "not found", matching the
+            // returned code; the generic Other form would say "keystore error"
+            // and leave the caller unable to tell a miss from a backend fault.
+            let text = format!("{name}: not found");
+            LAST_ERROR.with(|cell| *cell.borrow_mut() = CString::new(text).ok());
             KYLINKEYSTORE_ERR_NOT_FOUND
         }
         Err(e) => {
@@ -405,6 +403,6 @@ mod tests {
             .to_str()
             .unwrap();
         assert!(text.contains("kylinkeystore.test.definitely-absent"));
-        assert!(text.contains("keystore error") || text.contains("backend unavailable"));
+        assert!(text.contains("not found") || text.contains("backend unavailable"));
     }
 }
