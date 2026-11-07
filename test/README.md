@@ -30,11 +30,15 @@ build dir) before starting it:
 | java | `wrappers/java/.../ConformanceRunner.java` | `javac` → temp (JNA/gson jars) |
 | kotlin | `wrappers/kotlin/.../ConformanceRunner.kt` | `kotlin-compiler-embeddable` → temp |
 | node | `wrappers/node/tool/conformance-runner.js` | node-gyp → `wrappers/node/build/` |
+| swift | `wrappers/swift/Sources/KylinKeystoreConformanceRunner/` | `swift build -c release --product` → `wrappers/swift/.build/release/` |
 
-`swift` ships a protocol-compatible runner
-(`wrappers/swift/Sources/KylinKeystoreConformanceRunner/`) that is **not
-registered** — this dev host has no Swift toolchain (see
-`wrappers/swift/README.md`).
+The Swift row builds the executable **first** and then runs the built binary:
+`swift run` would put SwiftPM's build log on the same stdout the JSON-lines
+protocol uses. A host without `swift` normally never reaches this runner —
+`build test` probes the toolchain, so `--lang swift` is skipped loudly there. A
+direct `conformance.py --lang swift` on such a host reports
+`FAIL: cannot start runner` for that language and counts its steps as failed
+(the factory call is inside the same guard as `start()`).
 
 Dependency resolution notes: Java/Kotlin jars come from the offline
 gradle/maven caches (`KYLINKEYSTORE_EXTRA_JARS` overrides, jar paths joined
@@ -46,7 +50,7 @@ npm-bundled node-gyp (`NODE_GYP_JS` overrides the script path).
 ```bash
 # Build the core library, then run every registered language.
 python test/runners/conformance.py --lang rust --lang go --lang python \
-    --lang dart --lang cpp --lang java --lang kotlin --lang node
+    --lang dart --lang cpp --lang java --lang kotlin --lang node --lang swift
 
 # Skip the build when build/<platform>/<config>/ is already fresh (scripts/build.py
 # redirects cargo output there via CARGO_TARGET_DIR — never a second target/ root).
