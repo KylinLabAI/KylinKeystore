@@ -23,7 +23,7 @@ use kylinkeystore_wrapper as kylin;
 
 const MASK: &str = "****";
 const SENTINEL: &str = "sentinel-do-not-print-7f3a";
-const UNICODE_VALUE: &str = "café-为什么使用-🔑";
+const UNICODE_VALUE: &str = "密钥-🔑-café-ß-日本語";
 const USAGE: &str = "usage: sample --self-test | --backend | --set <name> (value on stdin) | \
      --get <name> | --delete <name> | --exists <name>";
 
@@ -199,7 +199,7 @@ fn self_test() -> i32 {
     }));
     outcomes.push(run_case("E2E-10", || {
         let entry = name("long");
-        let long = "x".repeat(1200);
+        let long = "k".repeat(1200);
         kylin::set(&entry, &long)?;
         let secret = kylin::get(&entry)?
             .ok_or_else(|| CaseError::Assert("long read returned None".to_string()))?;

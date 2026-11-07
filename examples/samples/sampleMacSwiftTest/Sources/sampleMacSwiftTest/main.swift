@@ -15,8 +15,8 @@ import KylinKeystore
 
 let mask = "****"
 let sentinel = "sentinel-do-not-print-7f3a"
-let longValue = String(repeating: "x", count: 1200)
-let unicodeValue = "café-为什么使用-🔑"
+let longValue = String(repeating: "k", count: 1200)
+let unicodeValue = "密钥-🔑-café-ß-日本語"
 let usage = "usage: sample --self-test | --backend | --set <name> (value on stdin) | "
     + "--get <name> | --delete <name> | --exists <name>"
 

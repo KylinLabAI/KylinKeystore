@@ -28,8 +28,8 @@ import uuid
 import kylinkeystore as ks
 
 MASK = "****"
-LONG_VALUE = "x" * 1200
-UNICODE_VALUE = "caf\u00e9-\u4e3a\u4ec0\u4f7f\u7528-\U0001f511"
+LONG_VALUE = "k" * 1200
+UNICODE_VALUE = "\u5bc6\u94a5-\U0001f511-caf\u00e9-\u00df-\u65e5\u672c\u8a9e"
 SENTINEL = "sentinel-do-not-print-7f3a"
 
 USAGE = (

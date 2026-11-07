@@ -18,8 +18,8 @@ import 'package:kylinkeystore/kylinkeystore.dart' as ks;
 
 const String _mask = '****';
 const String _sentinel = 'sentinel-do-not-print-7f3a';
-final String _longValue = 'x' * 1200;
-const String _unicodeValue = 'café-为什么使用-🔑';
+final String _longValue = 'k' * 1200;
+const String _unicodeValue = '密钥-🔑-café-ß-日本語';
 const String _usage = 'usage: sample --self-test | --backend | --set <name> (value on stdin) | '
     '--get <name> | --delete <name> | --exists <name>';
 
