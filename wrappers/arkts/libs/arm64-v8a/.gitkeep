@@ -1,0 +1,3 @@
+Placeholder: `scripts/build.py build --platform ohos-arm64 --lang arkts` writes
+`libkylinkeystore_arkts.so` here. The core `libkylinkeystore.so` comes from the
+ohos-arm64 core slice and is copied here by the consuming app (see README.md).

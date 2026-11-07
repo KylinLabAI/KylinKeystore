@@ -1,9 +1,10 @@
 # KylinKeystore samples
 
 Desktop samples follow the CLI contract below. The mobile samples (`sampleIOSSwiftTest`,
-`sampleAndroidKotlinTest`, `sampleAndroidDartTest`, `sampleIOSDartTest`) are
-GUI apps with the same five operations and an in-app self-test (E2E-23);
-`sample_runner.py` lists them but reports their host blocker instead of building them.
+`sampleAndroidKotlinTest`, `sampleAndroidDartTest`, `sampleIOSDartTest`) and the
+OHOS sample (`sampleOhosArktsTest`) are GUI apps with the same five operations
+and an in-app self-test (E2E-23); `sample_runner.py` lists them but reports their
+host blocker instead of building them.
 
 One folder per catalog entry from the SDK plan (§2) — `sample<Platform><Lang>Test`
 — with a thin entry file and a `build.json` descriptor. Every desktop folder runs
@@ -128,6 +129,38 @@ python scripts/build.py build --platform ios-arm64 --lang rust   # macOS + Xcode
 | `sampleAndroidKotlinTest` | same | APK assembly is **verified on this host** (Gradle wrapper added, `:app:assembleDebug` green, APK contains `lib/arm64-v8a/libkylinkeystore.so`); only install + in-app E2E-23 remains (no booted emulator/device) |
 | Flutter iOS plugin link | no CocoaPods/Xcode here | `pod install` + `flutter build ios` |
 | Flutter Android APK | Flutter engine JARs (`io.flutter:arm64_v8a_release`, `flutter_embedding_release`) are not in the Gradle cache and `download.flutter.io` measured ~37 KB/s for a 40.2 MB artifact, so Gradle cannot finish `assembleRelease`; the plugin's `stageCore` / `mergeReleaseNativeLibs` tasks do run and produce `lib/arm64-v8a/libkylinkeystore.so` | download the engine JARs on a normal-bandwidth runner, then APK assembly + in-app self-test on a device |
+
+## OHOS sample (plan §3.2, Phase 5)
+
+| sample | platform | binding path | GUI + in-app self-test |
+| --- | --- | --- | --- |
+| `sampleOhosArktsTest` | OHOS arm64 | ArkTS facade → NAPI module → `libkylinkeystore.so` (Asset Store backend) | yes (E2E-23) |
+
+The sample is a DevEco/hvigor app whose `entry` module depends on the wrapper
+package by a relative `file:` path:
+
+```json5
+"@kylinlab/kylinkeystore": "file:../../../../wrappers/arkts"
+```
+
+Build the native artifacts first, then copy both `.so` files into
+`wrappers/arkts/libs/arm64-v8a/` (the app resolves the har through that
+dependency):
+
+```bash
+python scripts/build.py build --platform ohos-arm64 --lang rust,arkts --strict --allow-cross
+# from build/ohos-arm64/release/stage/core/lib/      -> libkylinkeystore.so
+# from build/ohos-arm64/release/stage/arkts/libs/arm64-v8a/ -> libkylinkeystore_arkts.so
+```
+
+### Deferred verification (OHOS)
+
+| item | blocker | what remains unproven |
+| --- | --- | --- |
+| in-app E2E-23 | no OHOS device/emulator attached (`hdc` sees no target) | Asset Store round trip on a device |
+| HAP assembly | DevEco Studio is installed on this host (`hvigor`/`ohpm` + OpenHarmony SDK), but the first `assembleHap` needs the ohpm plugin resolution/network and a signing config — attempted during Phase 5, see the task record | `hvigorw assembleHap` on a provisioned DevEco project |
+| `.har` assembly | same toolchain dependency as above | `hvigorw assembleHar` for `wrappers/arkts` |
+| OHOS CI runner | plan §7 R8: no OHOS CI runner exists | a CI row that builds the slice + NAPI module |
 
 ### Deferred verification (desktop)
 

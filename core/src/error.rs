@@ -44,7 +44,9 @@ impl std::error::Error for SecretError {}
 ///
 /// `keyring` re-exports `keyring-core`'s error type, and the mobile backend
 /// (`src/mobile.rs`) links `keyring-core` directly, so one mapping serves
-/// every platform.
+/// every platform that uses a `keyring`-style store. OHOS talks to the Asset
+/// Store instead (`src/ohos.rs`), so this mapping is absent there.
+#[cfg(not(target_env = "ohos"))]
 pub(crate) fn map_keyring_err(service: &str, e: keyring_core::Error) -> SecretError {
     match e {
         keyring_core::Error::NoEntry => SecretError::Other {
@@ -67,6 +69,42 @@ pub(crate) fn map_keyring_err(service: &str, e: keyring_core::Error) -> SecretEr
         _ => SecretError::Other {
             service: service.to_string(),
             detail: e.to_string(),
+        },
+    }
+}
+
+/// OHOS Asset Store result code for a missing entry (`Asset_ResultCode`).
+/// `delete` and `get` treat it as "absent", not as a failure.
+/// (Only the `target_env = "ohos"` backend and the unit test below use it.)
+#[cfg_attr(not(target_env = "ohos"), allow(dead_code))]
+pub(crate) const ASSET_NOT_FOUND: i32 = 24_000_002;
+
+/// Translate an OHOS Asset Store result code into an SDK variant.
+///
+/// The detail names the numeric code only — never a secret value or a raw
+/// store message — so the mapping is safe to print. It lives here, outside
+/// `cfg(target_env = "ohos")`, so every host can unit-test it.
+#[cfg_attr(not(target_env = "ohos"), allow(dead_code))]
+pub(crate) fn map_asset_code(service: &str, code: i32) -> SecretError {
+    // `asset_type.h` Asset_ResultCode values.
+    match code {
+        201 | 24_000_004 | 24_000_005 => SecretError::AccessDenied {
+            service: service.to_string(),
+            detail: format!("asset store denied access ({code})"),
+        },
+        24_000_001 | 24_000_010 | 24_000_011 | 24_000_012 | 24_000_013 => {
+            SecretError::BackendUnavailable {
+                service: service.to_string(),
+                detail: format!("asset store unavailable ({code})"),
+            }
+        }
+        24_000_002 => SecretError::Other {
+            service: service.to_string(),
+            detail: "no entry".to_string(),
+        },
+        _ => SecretError::Other {
+            service: service.to_string(),
+            detail: format!("asset store failure ({code})"),
         },
     }
 }
@@ -118,5 +156,29 @@ mod tests {
         // A non-UTF-8 stored value exists but can never be handed out as &str.
         let bad = map_keyring_err("svc", keyring_core::Error::BadEncoding(vec![0x80]));
         assert!(matches!(bad, SecretError::NotUtf8 { .. }));
+    }
+
+    #[test]
+    fn map_asset_code_maps_ohos_result_codes() {
+        assert!(matches!(
+            map_asset_code("svc", 201),
+            SecretError::AccessDenied { .. }
+        ));
+        assert!(matches!(
+            map_asset_code("svc", 24_000_005),
+            SecretError::AccessDenied { .. }
+        ));
+        assert!(matches!(
+            map_asset_code("svc", 24_000_001),
+            SecretError::BackendUnavailable { .. }
+        ));
+        assert!(matches!(
+            map_asset_code("svc", 24_000_002),
+            SecretError::Other { .. }
+        ));
+        // Every mapped detail names the code, never a secret value.
+        let detail = map_asset_code("svc", 24_000_008).to_string();
+        assert!(detail.contains("svc"));
+        assert!(detail.contains("24000008"));
     }
 }
