@@ -1,0 +1,114 @@
+{
+  "coverage": {
+    "apps": 11,
+    "languages": 11,
+    "platforms": 6,
+    "shape": "N+M (6 platform-primary + 5 language-primary)"
+  },
+  "apps": [
+    {
+      "axis": "platform-primary",
+      "entrypoint": "apps/sampleWinGoTest/run.sh",
+      "language": "Go",
+      "name": "sampleWinGoTest",
+      "negative_missing_lib": true,
+      "platform": "windows-x64",
+      "runner_cell": "windows-x64"
+    },
+    {
+      "axis": "platform-primary",
+      "entrypoint": "apps/sampleMacNodeTest/run.sh",
+      "language": "Node",
+      "name": "sampleMacNodeTest",
+      "negative_missing_lib": true,
+      "platform": "darwin-arm64",
+      "platforms": [
+        "darwin-arm64",
+        "darwin-x64"
+      ],
+      "runner_cell": "macos-arm64+macos-13"
+    },
+    {
+      "axis": "platform-primary",
+      "entrypoint": "apps/sampleLinuxCppTest/run.sh",
+      "language": "Cpp",
+      "name": "sampleLinuxCppTest",
+      "negative_missing_lib": true,
+      "platform": "linux-x64",
+      "runner_cell": "linux-x64"
+    },
+    {
+      "axis": "platform-primary",
+      "entrypoint": "apps/sampleIOSSwiftTest/run.sh",
+      "language": "Swift",
+      "name": "sampleIOSSwiftTest",
+      "negative_missing_lib": false,
+      "platform": "ios-arm64",
+      "runner_cell": "ios-device-and-simulator"
+    },
+    {
+      "axis": "platform-primary",
+      "entrypoint": "apps/sampleAndroidKotlinTest/run.sh",
+      "language": "Kotlin",
+      "name": "sampleAndroidKotlinTest",
+      "negative_missing_lib": false,
+      "platform": "android-arm64",
+      "runner_cell": "android-arm64-device-and-emulator"
+    },
+    {
+      "axis": "platform-primary",
+      "entrypoint": "apps/sampleOhosArkTSTest/run.sh",
+      "language": "ArkTS",
+      "name": "sampleOhosArkTSTest",
+      "negative_missing_lib": false,
+      "platform": "ohos-arm64",
+      "runner_cell": "ohos-device"
+    },
+    {
+      "axis": "language-primary",
+      "entrypoint": "apps/sampleMacPythonTest/run.sh",
+      "language": "Python",
+      "name": "sampleMacPythonTest",
+      "negative_missing_lib": true,
+      "platform": "darwin-arm64",
+      "runner_cell": "macos-arm64"
+    },
+    {
+      "axis": "language-primary",
+      "entrypoint": "apps/sampleMacRustTest/run.sh",
+      "language": "Rust",
+      "name": "sampleMacRustTest",
+      "negative_missing_lib": true,
+      "platform": "darwin-arm64",
+      "runner_cell": "macos-arm64"
+    },
+    {
+      "axis": "language-primary",
+      "entrypoint": "apps/sampleMacJavaTest/run.sh",
+      "language": "Java",
+      "name": "sampleMacJavaTest",
+      "negative_missing_lib": true,
+      "platform": "darwin-arm64",
+      "runner_cell": "macos-arm64"
+    },
+    {
+      "axis": "language-primary",
+      "entrypoint": "apps/sampleAndroidDartTest/run.sh",
+      "language": "Dart",
+      "name": "sampleAndroidDartTest",
+      "negative_missing_lib": false,
+      "platform": "android-arm64",
+      "runner_cell": "android-arm64-device-and-emulator"
+    },
+    {
+      "axis": "language-primary",
+      "entrypoint": "apps/sampleMacWasmTest/run.sh",
+      "headless_browser": true,
+      "language": "Wasm",
+      "name": "sampleMacWasmTest",
+      "negative_missing_lib": true,
+      "platform": "any",
+      "runner_cell": "macos-headless-browser"
+    }
+  ]
+}

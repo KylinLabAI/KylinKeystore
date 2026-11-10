@@ -44,6 +44,9 @@ import zipfile
 from pathlib import Path
 
 PRODUCT = "kylinkeystore"
+# SDK architecture §7.1: a single asset above this limit must be split by
+# component. Enforced for EVERY staged archive in _sha256_sidecar().
+MAX_ASSET_BYTES = 2 * 1024 * 1024 * 1024
 # ── Lightweight run switches (Build Entry Contract improvement, B5) ──────────────
 # DRY_RUN makes run()/rmtree()/ensure_layout()/copy2() no-ops: the script can be run
 # every day with zero side effects, which is the whole point of a single entry point.
@@ -1025,10 +1028,19 @@ def ensure_core_library(root, platform_slug, config, strict):
 
 
 def _sha256_sidecar(path):
-    """Write `<asset>.sha256` beside a staged archive (local verification aid)."""
+    """Write `<asset>.sha256` beside a staged archive (local verification aid).
+
+    Every staged archive passes through here, so this is also the single place
+    that enforces the 2 GiB single-asset limit (SDK architecture §7.1) — core
+    slices and every language wrapper alike, never just one of them.
+    """
     if DRY_RUN:
         log("  [dry-run] would write %s.sha256" % path.name)
         return ""
+    if path.stat().st_size > MAX_ASSET_BYTES:
+        fail("asset %s is %d bytes, above the %d-byte single-asset limit "
+             "(SDK architecture §7.1: split by component)"
+             % (path.name, path.stat().st_size, MAX_ASSET_BYTES))
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     path.with_suffix(path.suffix + ".sha256").write_text(
         "%s  %s\n" % (digest, path.name), encoding="utf-8")
@@ -1150,6 +1162,11 @@ def stage_core_slice(root, platform_slug, config, version):
         (staging / "lib").mkdir(parents=True, exist_ok=True)
     copy2(REPO_ROOT / "core" / "include" / "kylinkeystore.h",
           staging / "include" / "kylinkeystore.h")
+    # SDK architecture §5: every published asset carries LICENSE + README.md at
+    # its root. They are staged before write_product_metadata() so files[] covers
+    # them and release integrity can verify their digests.
+    for doc in ("LICENSE", "README.md"):
+        copy2(REPO_ROOT / doc, staging / doc)
     if not static_only:
         copy2(library, staging / "lib" / shared_name)
     copy2(static, staging / "lib" / static_name)
@@ -1163,6 +1180,8 @@ def stage_core_slice(root, platform_slug, config, version):
         with tarfile.open(str(archive), "w:gz") as tf:
             for sub in ("include", "lib"):
                 tf.add(str(staging / sub), arcname=sub, recursive=True)
+            for doc in ("LICENSE", "README.md"):
+                tf.add(str(staging / doc), arcname=doc)
             tf.add(str(staging / (PRODUCT + ".json")), arcname=PRODUCT + ".json")
     else:
         log("  [dry-run] would archive " + str(archive))
@@ -1490,8 +1509,70 @@ def asset_name(version, platform_slug, ext, language=None):
     return "-".join(parts) + ext
 
 
+def run_e2e(args, build_only):
+    """Drive the external-consumer matrix through this SAME single build entry.
+
+    `build --e2e` restores/compiles the selected apps and does not run them;
+    `test --e2e` additionally runs them and applies the byte-identical
+    conformance gate. Both delegate to test/e2e/scripts/run.py + compare.py,
+    which are INTERNAL helpers — never a second entry point and never called
+    directly from CI YAML (sdk-e2e-sample-app-matrix.md §7.1).
+    """
+    e2e = REPO_ROOT / "test" / "e2e"
+    if not (e2e / "apps" / "matrix.json").is_file():
+        fail("test/e2e/apps/matrix.json is missing; the E2E subtree is required")
+    # Runtime results go to the system temp folder, never into the repo tree.
+    # CI sets the override to ${{ runner.temp }} so failure artifacts can be
+    # collected from the exact directory the helpers write to.
+    results_dir = Path(os.environ.get("KYLINKEYSTORE_E2E_RESULTS")
+                        or (Path(tempfile.gettempdir()) / "kylinkeystore" / "e2e-results"))
+    app = getattr(args, "app", "")
+    negative = getattr(args, "negative_missing_lib", False)
+    selector = ["--platform", args.platform, "--lang", args.lang]
+    if app:
+        selector += ["--app", app]
+    if args.version:
+        selector += ["--version", args.version]
+    if args.strict:
+        selector += ["--strict"]
+    if negative:
+        selector += ["--negative-missing-lib"]
+    py = sys.executable
+    runner = e2e / "scripts" / "run.py"
+    comparator = e2e / "scripts" / "compare.py"
+    log("e2e %s (%s)" % ("build" if build_only else "test", " ".join(selector)))
+    # A --dry-run PR gate must PROVE something: run the read-only contract
+    # validation for real (it writes nothing and makes no network call), rather
+    # than only echoing the command through DRY_RUN's no-op run().
+    validation = subprocess.run([py, str(runner), "--build-only"] + selector,
+                               cwd=str(REPO_ROOT), check=False)
+    if validation.returncode != 0:
+        fail("E2E contract validation failed with exit code %d" % validation.returncode)
+    run([py, str(runner)] + (["--build-only"] if build_only else [])
+        + selector + ["--results-dir", str(results_dir)])
+    if build_only:
+        return 0
+    cmp_selector = ["--platform", args.platform, "--lang", args.lang]
+    if app:
+        cmp_selector += ["--app", app]
+    if args.strict:
+        cmp_selector += ["--strict"]
+    if negative:
+        cmp_selector += ["--negative-missing-lib"]
+    # C08 runs in its own negative mode with its own golden; comparing it to the
+    # normal 8-case payload would make a correct hard-load failure look red.
+    golden = "negative-v1.json" if negative else "v1.json"
+    run([py, str(comparator), "--golden", str(e2e / "golden" / golden)]
+        + cmp_selector + ["--results-dir", str(results_dir)])
+    return 0
+
+
 def cmd_build(args):
     """ScriptContract §2.1: by default build only the host platform; artifacts land in build/<p>/<c>/."""
+    # `publish` reuses this handler when build/dist is empty and its parser has
+    # no --e2e option, so the attribute must be optional (P1 review regression).
+    if getattr(args, "e2e", False):
+        return run_e2e(args, build_only=True)
     # Platform FIRST: `--platform any` stages platform-independent wrapper packages.
     # Almost all of them compile nothing, so the toolchain gate must not run for
     # them — a missing dart/swift/... on the staging host would otherwise silently
@@ -1532,8 +1613,33 @@ def cmd_build(args):
     return 0
 
 
+def _python_contract_suites(strict):
+    """Run the peer test/unit and test/integration suites through the build entry.
+
+    test-automation-guide.md §2: every test belongs to a named suite and each
+    layer has one runner. CI never inlines `python -m unittest`; it calls
+    `build.py test`, which owns the discovery command.
+    """
+    for suite in ("unit", "integration"):
+        path = REPO_ROOT / "test" / suite
+        if not path.is_dir():
+            if strict:
+                fail("named suite test/%s is missing" % suite)
+            continue
+        rc = run([sys.executable, "-m", "unittest", "discover",
+                  "-s", str(path), "-v"], cwd=str(REPO_ROOT), check=False)
+        if rc != 0:
+            if strict:
+                fail("test/%s suite failed with exit code %d" % (suite, rc))
+            log("  WARNING: test/%s suite failed (best-effort without --strict)" % suite)
+
+
 def cmd_test(args):
     """ScriptContract §2.2: per-language smoke + cross-language conformance (mandatory CI gate)."""
+    if getattr(args, "e2e", False):
+        # E2E needs published bytes and runs after a publish as its own stage;
+        # it must never be folded into the offline `test --lang all` PR gate.
+        return run_e2e(args, build_only=False)
     platform_slug = resolve_platform(args.platform, args.allow_cross)
     if platform_slug == "any":
         # `any` is the platform-independent packaging slug: it has no compiled core
@@ -1552,6 +1658,7 @@ def cmd_test(args):
     # library for every runner, so spawning it per language would re-pay the build
     # and the (stateful) keystore setup N times for no extra coverage.
     _conformance(langs, root, platform_slug, args.config, args.strict)
+    _python_contract_suites(args.strict)
     return 0
 
 
@@ -2301,7 +2408,10 @@ def add_common(parser):
     parser.add_argument("--dry-run", action="store_true",
                         help="DRY_RUN: run with zero side effects — no install, no write, no "
                              "delete, no network. Every side-effecting helper (run/rmtree/"
-                             "ensure_layout/copy2) branches on this (default: off)")
+                             "ensure_layout/copy2) branches on this (default: off). "
+                             "Exception: `build/test --e2e` still starts a READ-ONLY "
+                             "contract-validation subprocess so a dry-run PR gate proves "
+                             "the declaration/lock/matrix; it writes nothing to the repo")
     parser.add_argument("--no-install", action="store_true",
                         help="skip the install step (threaded to run_step(); a repo that "
                              "implements install honors it)")
@@ -2323,6 +2433,15 @@ def main():
     add_common(p_build)
     p_test = subparsers.add_parser("test", help="smoke + conformance (ScriptContract §2.2)")
     add_common(p_test)
+    # sdk-e2e-sample-app-matrix.md §7.1: --e2e is an OPTION of the existing
+    # build/test subcommands, never a new subcommand or a second entry point.
+    for p_e2e in (p_build, p_test):
+        p_e2e.add_argument("--e2e", action="store_true",
+                           help="drive the test/e2e external-consumer matrix through this build entry")
+        p_e2e.add_argument("--app", default="", metavar="NAME",
+                           help="select one E2E consumer app by canonical name")
+        p_e2e.add_argument("--negative-missing-lib", action="store_true",
+                           help="run the C08 no-fallback negative mode (a hard native load error is expected)")
     p_clean = subparsers.add_parser("clean", help="graded cleanup (ScriptContract §2.3)")
     p_clean.add_argument("level", nargs="?", default="default",
                          help="artifact | obj | cache | all (default: clears build/<p>/<c>, does not clear .cache)")
@@ -2331,6 +2450,9 @@ def main():
     add_common(p_package)
     p_publish = subparsers.add_parser("publish", help="build + publish (ScriptContract §2.5)")
     add_common(p_publish)
+    # `cmd_publish` falls back to `cmd_build(args)`/`cmd_test(args)` with its own
+    # parsed Namespace; give that reuse path the same E2E defaults explicitly.
+    p_publish.set_defaults(e2e=False, app="", negative_missing_lib=False)
 
     p_publish.add_argument("--kylinartifacts-dir", default=None, metavar="DIR",
                            help="explicit path to the KylinArtifacts checkout (scripts/kyart.py). "

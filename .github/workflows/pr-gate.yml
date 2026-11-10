@@ -1,0 +1,34 @@
+name: offline-pr-gate
+
+# Every PR: the offline smoke + conformance layer. No KylinArtifacts access and
+# no published bytes. CI is thin orchestration: each step is exactly one call to
+# the single build entry (sdk-e2e-sample-app-matrix.md §8.3).
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+jobs:
+  offline:
+    name: offline ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-latest, windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build every language
+        run: python scripts/build.py build --lang all --strict
+      - name: Unit, integration, smoke and cross-language conformance
+        run: python scripts/build.py test --lang all --strict
+      - name: Collect failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-failure-${{ matrix.runner }}
+          if-no-files-found: ignore
+          path: |
+            build/**/*.log
+            build/dist/*.json
+            ${{ runner.temp }}/kylinkeystore/e2e-results/**

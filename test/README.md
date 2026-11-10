@@ -13,8 +13,35 @@ and host-boundary cases the plan's §4 defines (E2E-01…E2E-23).
 
 ## Layout
 
+`test/` is a fixed top-level tree of **peer suites** (test-automation-guide.md
+§2). Each suite owns its own runner; `fixtures/` and `tools/` are shared. This
+file is the suite map — what each folder covers, how to run it, and any
+deliberately omitted suites.
+
+| Suite | Covers | Runner |
+|-------|--------|--------|
+| `test/unit/` | offline contract tests for the E2E case set, canonical JSON and byte-identical comparison | `python3 scripts/build.py test` (discovery owned by the build entry) |
+| `test/integration/` | build-entry wiring: `--e2e` placement and thin CI orchestration | same |
+| `test/e2e/` | **strict external consumer** of published bytes; 11-app / 6-platform N+M matrix | `python3 scripts/build.py test --e2e --strict` |
+| `test/runners/` | in-repo smoke + cross-language conformance + the retired plan's E2E-01…23 harness | `test/runners/conformance.py`, `test/runners/e2e.py` |
+| `test/fixtures/` | shared `cases.json` for the in-repo conformance layer | consumed by `test/runners/` |
+| `test/tools/` | shared helpers (`canonical_json.py`) used by every suite | imported, never a standalone entry |
+
+`test/e2e/` is designed to stay isolated from `core/`, `wrappers/` and
+`build/`: it declares the SDK through a committed declaration + lock and its
+helpers refuse a run when the published-bytes resolver is unavailable. Actual
+resolution through `kyart install --frozen` is delegated to the store CLI at CI
+time and is **not** implemented by this contract skeleton. The matrix, case
+contract, exit codes and justified omissions live in
+[`e2e/README.md`](e2e/README.md). `examples/samples/` remains a set of
+developer examples, not release evidence.
+
 ```text
 test/
+  unit/                        offline contract tests (peer suite)
+  integration/                 build-entry wiring tests (peer suite)
+  e2e/                         external-consumer sample-app matrix (peer suite)
+  tools/canonical_json.py      shared canonical JSON encoding
   fixtures/cases.json          stateful conformance cases (single source of truth)
   runners/conformance.py       orchestrator (builds core + per-language deps, drives runners)
   runners/e2e.py               cross-language E2E harness (plan §4, E2E-01…E2E-23)

@@ -1,0 +1,30 @@
+{
+  "product": "kylinkeystore",
+  "version": "v0.1.0",
+  "langs": [
+    "cpp",
+    "rust",
+    "python",
+    "go",
+    "node",
+    "js-lite",
+    "arkts",
+    "dart",
+    "java",
+    "kotlin",
+    "swift"
+  ],
+  "policy": {
+    "source": "published",
+    "install": "kyart install --frozen",
+    "forbid": [
+      "core/",
+      "wrappers/",
+      "build/",
+      "vendor/",
+      "file:",
+      "path:",
+      "KYLINKEYSTORE_LIB"
+    ]
+  }
+}

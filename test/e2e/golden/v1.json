@@ -1,0 +1,52 @@
+{
+  "results": [
+    {
+      "case_id": "C01",
+      "error_code": 0,
+      "ok": true,
+      "value": "os-keystore"
+    },
+    {
+      "case_id": "C02",
+      "error_code": 0,
+      "ok": true,
+      "value": "s3cr3t-sample"
+    },
+    {
+      "case_id": "C03",
+      "error_code": 0,
+      "ok": true,
+      "value": "密钥 空格 é 😀"
+    },
+    {
+      "case_id": "C04",
+      "error_code": 4,
+      "ok": true,
+      "value": ""
+    },
+    {
+      "case_id": "C05",
+      "error_code": 3,
+      "ok": true,
+      "value": ""
+    },
+    {
+      "case_id": "C06",
+      "error_code": 0,
+      "ok": true,
+      "value": "100"
+    },
+    {
+      "case_id": "C07",
+      "error_code": 0,
+      "ok": true,
+      "value": "2"
+    },
+    {
+      "case_id": "C09",
+      "error_code": 0,
+      "ok": true,
+      "value": "1"
+    }
+  ]
+}

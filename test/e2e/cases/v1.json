@@ -1,0 +1,107 @@
+{
+  "abi_major": 1,
+  "case_set": "v1",
+  "cases": [
+    {
+      "args": {},
+      "case_id": "C01",
+      "expect": {
+        "error_code": 0,
+        "value": "os-keystore"
+      },
+      "op": "backend_name"
+    },
+    {
+      "args": {
+        "name": "kylinkeystore.e2e.c02",
+        "value": "s3cr3t-sample"
+      },
+      "case_id": "C02",
+      "expect": {
+        "error_code": 0,
+        "value": "s3cr3t-sample"
+      },
+      "op": "set_get"
+    },
+    {
+      "args": {
+        "name": "kylinkeystore.e2e.c03",
+        "value": "密钥 空格 é 😀"
+      },
+      "case_id": "C03",
+      "expect": {
+        "error_code": 0,
+        "value": "密钥 空格 é 😀"
+      },
+      "op": "set_get"
+    },
+    {
+      "args": {
+        "name": "kylinkeystore.e2e.c04",
+        "out_cap": 4,
+        "value": "0123456789"
+      },
+      "case_id": "C04",
+      "expect": {
+        "error_code": 4,
+        "value": ""
+      },
+      "op": "get_small_buffer"
+    },
+    {
+      "args": {
+        "name": "kylinkeystore.e2e.c05.missing"
+      },
+      "case_id": "C05",
+      "expect": {
+        "error_code": 3,
+        "value": ""
+      },
+      "op": "get_missing"
+    },
+    {
+      "args": {
+        "iterations": 100,
+        "value": "lifecycle"
+      },
+      "case_id": "C06",
+      "expect": {
+        "error_code": 0,
+        "value": "100"
+      },
+      "op": "lifecycle_loop"
+    },
+    {
+      "args": {
+        "threads": 2
+      },
+      "case_id": "C07",
+      "expect": {
+        "error_code": 0,
+        "value": "2"
+      },
+      "op": "thread_local_last_error"
+    },
+    {
+      "args": {},
+      "case_id": "C08",
+      "expect": {
+        "error_code": 5,
+        "value": "backend_unavailable"
+      },
+      "mode": "negative",
+      "op": "missing_lib_negative"
+    },
+    {
+      "args": {
+        "expected": 1
+      },
+      "case_id": "C09",
+      "expect": {
+        "error_code": 0,
+        "value": "1"
+      },
+      "op": "abi_major"
+    }
+  ]
+}
