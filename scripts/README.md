@@ -28,10 +28,36 @@ No `fail()` placeholder, no dead subcommand.
 | `--version` | CI passes an exact v-prefixed version, strictly consistent with the source tag; when omitted, read the repo package manifest (a `dev` fallback is an anti-pattern) | §3.3 |
 | `--strict` | **required for CI**: missing toolchain = fatal; also makes the tag == manifest gate fatal; local best-effort (prints `skip [lang]`) | §3.4 |
 | `--allow-cross` | open non-host-native targets within the Engine §3 matrix. **Never required for `--platform any`** (host-independent, nothing to cross-compile) | §3.2 |
-| `--dry-run` | run with **zero side effects** — no install, no write, no delete, no network. Every side-effecting helper (`run` / `rmtree` / `ensure_layout` / `copy2` / `copy_tree`) branches on it, so the entry point can be run every day cheaply (Build Entry Contract improvement, B5) | §0 |
+| `--dry-run` | run with **zero side effects** — no install, no write, no delete, no network. Every side-effecting helper (`run` / `rmtree` / `ensure_layout` / `copy2` / `copy_tree`) branches on it, so the entry point can be run every day cheaply (Build Entry Contract improvement, B5). **Exception:** `build/test --e2e` still starts a read-only contract-validation subprocess so a PR dry-run proves the declaration / lock / matrix; it writes nothing to the repo | §0 |
 | `--no-install` | skip the install step (threaded to `run_step()`; a step that has nothing to install honors it implicitly) | §0 |
 | `--no-package` | skip the package/collect step (no artifact copy into `build/dist`) | §0 |
 | `--no-sdk` | skip SDK consumption (this repo IS the SDK, so nothing to skip) | §0 |
+| `--e2e` | **option of `build` / `test` only**: drive the `test/e2e/` external-consumer matrix through this same entry (never a second build tool) | E2E matrix §7.1 |
+| `--app` | with `--e2e`: select one consumer app by canonical name | E2E matrix §7.1 |
+| `--negative-missing-lib` | with `--e2e`: run the C08 no-fallback negative mode | E2E matrix §6 |
+
+### E2E stage (`--e2e`)
+
+`build --e2e` validates the E2E declaration, lock, matrix and selection; it
+restores and compiles the selected `test/e2e/apps/` cells **once those consumer
+projects exist** and does not run them. `test --e2e` runs them and applies the
+byte-identical conformance gate. Both delegate to the **internal** helpers
+`test/e2e/scripts/run.py` and `test/e2e/scripts/compare.py`. CI YAML only calls
+`scripts/build.py` — see `.github/workflows/pr-gate.yml` (offline PR gate) and
+`.github/workflows/e2e-cadence.yml` (candidate / nightly / official stages).
+The 11 consumer projects are named follow-up work; until they land, a real
+`test --e2e --strict` fails closed and the three published-byte CI stages are
+gated on `KYLINKEYSTORE_E2E_APPS_READY`. See `test/e2e/README.md`.
+
+```bash
+python3 scripts/build.py build --e2e --platform darwin-arm64 --strict
+python3 scripts/build.py test --e2e --app sampleMacPythonTest --version v0.1.0 --strict
+```
+
+`test --e2e` needs published bytes and runs after a candidate publish; it is
+never folded into the offline `test --lang all` PR gate. `test --lang all` also
+discovers the `test/unit/` and `test/integration/` peer suites, so a PR cannot
+change the E2E contract without running its regression tests.
 
 ### Languages (`--lang`)
 
@@ -111,6 +137,9 @@ These are the repo-specific decisions a reader of `build.py` should not have to 
 - **Two-layer model (SKILL.md B.4b).** The Rust core is compiled per platform into a core slice
   (`include/` + `lib/`), and every language wrapper is compiler-free glue that ships its sources plus
   `core/include/kylinkeystore.h`. A consumer resolves the matching core slice at install time.
+  Core slices also carry `LICENSE` + `README.md` at the asset root (both included in
+  `kylinkeystore.json`'s `files[]`) and are refused by `MAX_ASSET_BYTES` when a single asset
+  exceeds the 2 GiB single-asset limit (SDK architecture §5 / §7.1).
 - **Wrapper staging is `--platform any` only.** A `-any` wrapper is platform-independent by definition
   (PackageConfig §4), so compiling and archiving it once per platform matrix row would produce N
   byte-identical assets. `build --platform <os>-<arch>` prints `skip [<lang>]` for each wrapper and

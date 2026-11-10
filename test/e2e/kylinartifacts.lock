@@ -1,0 +1,34 @@
+{
+  "lock_version": 1,
+  "product": "kylinkeystore",
+  "version": "v0.1.0",
+  "versions": [
+    "v0.1.0",
+    "v0.1.0-rc1"
+  ],
+  "resolution": "frozen",
+  "core_slices": [
+    "darwin-x64",
+    "darwin-arm64",
+    "linux-x64",
+    "windows-x64",
+    "ios-arm64",
+    "android-arm64",
+    "ohos-arm64"
+  ],
+  "wrapper_assets": [
+    "cplusplus-any",
+    "python-any",
+    "go-any",
+    "swift-any",
+    "dart-any",
+    "js-any",
+    "jslite-any",
+    "java-any",
+    "kotlin-any",
+    "arkts-ohos-arm64"
+  ],
+  "pending_wrapper_assets": [
+    "rust-any"
+  ]
+}

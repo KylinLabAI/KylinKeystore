@@ -10,9 +10,27 @@
  *
  * Secrets are written into caller-provided buffers. The SDK never prints,
  * logs, or serializes a secret value.
+ *
+ * Versioning: the major version below is part of the contract. Any signature
+ * change, removal, or error-code renumbering requires a major bump. ABI major 1
+ * is stateless: it has no opaque handle, no POD struct, and takes
+ * NUL-terminated UTF-8 inputs with caller-owned output buffers. A handle
+ * lifecycle (`create -> use -> destroy`), explicit byte lengths and a POD
+ * struct are planned for ABI major 2, together with a new E2E case-set version.
+ * See test/e2e/cases/README.md for the mapping.
+ *
+ * Threading: all six functions may be called concurrently from any thread;
+ * there is no global mutable SDK state and no affinity to a creating thread.
+ * `kylinkeystore_last_error` is deliberately thread-local — it reports the last
+ * failure of the CALLING thread only. Because ABI major 1 exposes no handles,
+ * there is no handle `Send`/`Sync` question yet; ABI major 2 must document it
+ * explicitly when opaque handles are introduced.
  */
 
 #include <stddef.h>
+
+/* C ABI major version. Bump only for a breaking change (SDK architecture §2.2). */
+#define KYLINKEYSTORE_ABI_MAJOR 1
 
 #ifdef __cplusplus
 extern "C" {
