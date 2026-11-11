@@ -147,7 +147,9 @@ steps:
       # runner started and every write/read pair agreed. `&` runs `type`
       # unconditionally so a red run still prints its reason; `findstr` exits 1
       # when the line is absent, and the generated .cmd aborts the step on it.
-      - python test\runners\e2e.py --lang rust,cpp,python,go,dart,node,js-lite,java,kotlin --mode packaged --no-build --case E2E-13 --strict > "%TEMP%\e2e13.txt" 2>&1 & type "%TEMP%\e2e13.txt"
+      # `--real-os`: real-store validation is opt-in (a plain local run must not
+      # prompt), so CI must pass it explicitly.
+      - python test\runners\e2e.py --lang rust,cpp,python,go,dart,node,js-lite,java,kotlin --mode packaged --no-build --case E2E-13 --strict --real-os > "%TEMP%\e2e13.txt" 2>&1 & type "%TEMP%\e2e13.txt"
       - findstr /C:"e2e=E2E-13 result=pass" "%TEMP%\e2e13.txt"
       # Bridge push. The UNC prefix is assembled from a variable ON PURPOSE:
       # the rewrite happens BEFORE YAML parsing, inside the pipeline builder

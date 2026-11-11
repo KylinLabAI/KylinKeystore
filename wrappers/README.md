@@ -326,7 +326,8 @@ contract, and the conformance suite tests exactly those.
 ## Testing
 
 ```bash
-cargo test --workspace                          # core + Rust wrapper tests
+cargo test --workspace                          # core + Rust wrapper tests (real-store round trip skipped)
+KYLINKEYSTORE_RUN_REAL_OS=1 cargo test --workspace  # also drive the real OS keystore
 cd wrappers/go && go test ./...                 # Go wrapper tests
 python -m unittest discover -s wrappers/python  # Python wrapper tests
 cd wrappers/dart && dart test                   # Dart wrapper tests

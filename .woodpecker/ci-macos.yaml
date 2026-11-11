@@ -340,9 +340,11 @@ steps:
       # restriction) instead of a false interop pass. `interop_matrix` returns
       # "fail" when ANY requested runner failed to start, so a `result=skip` line
       # is the positive proof that all ten started — and `--strict` alone would
-      # NOT catch a skip. The R9 reason is asserted verbatim.
+      # NOT catch a skip. The R9 reason is asserted verbatim. `--real-os` is
+      # required because real-store validation is opt-in: a plain local run must
+      # never prompt, so CI states the opt-in explicitly.
       - |
-        if ! OUT="$(python3 test/runners/e2e.py --lang rust,cpp,python,go,swift,dart,node,js-lite,java,kotlin --mode packaged --no-build --case E2E-13 --strict 2>&1)"; then
+        if ! OUT="$(python3 test/runners/e2e.py --lang rust,cpp,python,go,swift,dart,node,js-lite,java,kotlin --mode packaged --no-build --case E2E-13 --strict --real-os 2>&1)"; then
           echo "$OUT"; exit 1
         fi
         echo "$OUT"

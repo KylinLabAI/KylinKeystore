@@ -133,7 +133,8 @@ printing `case=E2E-23 result=pass reason=ok`:
 | `sampleAndroidDartTest` | same emulator, Flutter 3.44 | integration test passed (Android Keystore) |
 
 ```bash
-python3 test/runners/e2e.py --lang rust --case E2E-23 --no-build
+# Real-OS validation is opt-in (`--real-os`, or KYLINKEYSTORE_RUN_REAL_OS=1).
+python3 test/runners/e2e.py --lang rust --case E2E-23 --no-build --real-os
 # e2e=E2E-23 result=pass reason=4 mobile sample(s) passed the E2E-23 self-test
 ```
 
