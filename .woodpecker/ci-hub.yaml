@@ -153,7 +153,9 @@ steps:
           ln -s "$SRC" "$MINBIN/$tool"
         done
         echo "E2E-17 session: pass visible = $(PATH="$MINBIN" python3 -c 'import shutil; print(bool(shutil.which("pass")))')"
-        if ! OUT="$(PATH="$MINBIN" python3 test/runners/e2e.py --lang python --mode packaged --no-build --case E2E-17 --strict 2>&1)"; then
+        # `--real-os`: real-store validation is opt-in (a plain local run must
+        # not prompt), so CI must pass it explicitly.
+        if ! OUT="$(PATH="$MINBIN" python3 test/runners/e2e.py --lang python --mode packaged --no-build --case E2E-17 --strict --real-os 2>&1)"; then
           echo "$OUT"; exit 1
         fi
         echo "$OUT"

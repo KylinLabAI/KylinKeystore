@@ -24,9 +24,16 @@ need more than one process or more than one language:
 
 Usage::
 
-    python test/runners/e2e.py --lang python,node,cpp --strict
-    python test/runners/e2e.py --lang python --mode packaged --no-build
-    python test/runners/e2e.py --lang python --case E2E-19
+    python test/runners/e2e.py --lang python,node,cpp --strict --real-os
+    python test/runners/e2e.py --lang python --mode packaged --no-build --real-os
+    python test/runners/e2e.py --lang python --case E2E-19 --real-os
+
+Real-OS validation is opt-in. Without ``--real-os`` (or
+``KYLINKEYSTORE_RUN_REAL_OS=1``) the harness neither resolves nor loads the
+core, starts no language runner and never touches the OS keystore, so a local
+run cannot pop a system authorization dialog; every case that needs the store
+is recorded as a documented skip. Only E2E-20 (artifact integrity) and E2E-21
+(Go no-CGO fail-closed) run unconditionally. CI passes ``--real-os``.
 
 The harness never prints a secret value: it prints sizes, case ids, language
 names and redacted failure descriptions only.
@@ -106,6 +113,15 @@ SLOTS = (
 )
 
 SENTINEL = "E2E-SENTINEL-5f3c1a9d"
+
+# Opt-in switch for real-OS validation (see the module docstring). CI sets it
+# or passes --real-os; a local run defaults to the hermetic path.
+REAL_OS_ENV = "KYLINKEYSTORE_RUN_REAL_OS"
+REAL_OS_SKIP_REASON = (
+    "real-OS validation is opt-in; pass --real-os or set %s=1" % REAL_OS_ENV)
+# Cases that never load the core: artifact integrity inspects build output and
+# the Go probe only builds a no-CGO module, which must fail closed.
+STORE_FREE_CASES = frozenset({"E2E-20", "E2E-21"})
 
 TEMP_DIRS: list[Path] = []
 
@@ -1064,6 +1080,9 @@ def main() -> int:
                         help="run only this case (repeatable)")
     parser.add_argument("--strict", action="store_true",
                         help="fail when a case is skipped for an undocumented host reason")
+    parser.add_argument("--real-os", action="store_true",
+                        help="load the core and exercise the real OS keystore "
+                             "(default: off; KYLINKEYSTORE_RUN_REAL_OS=1 has the same effect)")
     args = parser.parse_args()
 
     languages: list[str] = []
@@ -1080,15 +1099,21 @@ def main() -> int:
     if args.case:
         selected = [case for case in CASE_ORDER if case in set(args.case)]
 
-    library, provenance = resolve_library(args.mode, args.no_build)
-    env = os.environ.copy()
-    env["KYLINKEYSTORE_LIB"] = str(library)
-    # The Rust runner shells out to cargo; keep its output under the single
-    # build root (build/ is gitignored, a stray repo-root target/ is not).
-    env.setdefault(
-        "CARGO_TARGET_DIR",
-        str(REPO_ROOT / "build" / host_slug() / "release" / "obj" / "cargo"))
-    print("core: %s (source=%s)" % (library, provenance))
+    real_os = args.real_os or os.environ.get(REAL_OS_ENV) == "1"
+
+    if real_os:
+        library, provenance = resolve_library(args.mode, args.no_build)
+        env: dict[str, str] | None = os.environ.copy()
+        env["KYLINKEYSTORE_LIB"] = str(library)
+        # The Rust runner shells out to cargo; keep its output under the single
+        # build root (build/ is gitignored, a stray repo-root target/ is not).
+        env.setdefault(
+            "CARGO_TARGET_DIR",
+            str(REPO_ROOT / "build" / host_slug() / "release" / "obj" / "cargo"))
+        print("core: %s (source=%s)" % (library, provenance))
+    else:
+        library, env = None, None
+        print("core: not loaded (%s)" % REAL_OS_SKIP_REASON)
     print("languages: %s" % ", ".join(languages))
 
     fixture = json.loads(FIXTURES.read_text(encoding="utf-8"))
@@ -1105,10 +1130,14 @@ def main() -> int:
     results = Results()
     run_id = "%d-%d" % (os.getpid(), time.time_ns())
     namespace = fixture["namespace"]
-    language_set = LanguageSet(languages, env)
+    language_set = LanguageSet(languages, env) if real_os else None
 
     try:
         for case in selected:
+            if not real_os and case not in STORE_FREE_CASES:
+                results.record(case, "skip", REAL_OS_SKIP_REASON, True)
+                print("e2e=%s result=skip reason=%s" % (case, REAL_OS_SKIP_REASON))
+                continue
             if case in FIXTURE_IDS.values():
                 fixture_name = next(name for name, mapped in FIXTURE_IDS.items() if mapped == case)
                 status, detail = run_fixture_case(language_set, cases[fixture_name], namespace, run_id)
@@ -1194,13 +1223,14 @@ def main() -> int:
             for row in rows:
                 print(row)
     finally:
-        language_set.close()
+        if language_set is not None:
+            language_set.close()
 
     passed, failed, skipped, unexpected = results.summary()
     print("\ne2e: %d passed, %d failed, %d skipped (%d unexpected)" % (
         passed, failed, skipped, unexpected))
     if args.strict and unexpected:
-        print("strict: %d skip(s) are not documented host deferrals" % unexpected, file=sys.stderr)
+        print("strict: %d skip(s) are not documented deferrals" % unexpected, file=sys.stderr)
         return 1
     return 1 if failed else 0
 

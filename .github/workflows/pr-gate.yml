@@ -21,6 +21,10 @@ jobs:
       - name: Build every language
         run: python scripts/build.py build --lang all --strict
       - name: Unit, integration, smoke and cross-language conformance
+        # The real-store round trip is opt-in so local `cargo test` stays
+        # prompt-free; the gate opts in to keep real-backend coverage.
+        env:
+          KYLINKEYSTORE_RUN_REAL_OS: '1'
         run: python scripts/build.py test --lang all --strict
       - name: Collect failure artifacts
         if: failure()

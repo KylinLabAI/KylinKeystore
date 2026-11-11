@@ -139,21 +139,31 @@ requested language and drives the plan's case list:
 # Build/package a slice, then run every language this host supports.
 python scripts/build.py build --platform windows-x64 --lang rust
 python scripts/build.py package --platform windows-x64
-python test/runners/e2e.py --lang python,node,cpp,go,rust --strict
+python test/runners/e2e.py --lang python,node,cpp,go,rust --strict --real-os
 
 # Test a published artifact instead of the repo build (requires build/dist).
-python test/runners/e2e.py --lang python,node --mode packaged --no-build
+python test/runners/e2e.py --lang python,node --mode packaged --no-build --real-os
 
 # A single case, with the repo's in-process build.
-python test/runners/e2e.py --lang python --case E2E-19
+python test/runners/e2e.py --lang python --case E2E-19 --real-os
 
 # E2E-23: all four mobile samples, reusing prebuilt slices on a macOS host
 # (the simulator/emulator must be booted; adb must be on PATH).
 KYLINKEYSTORE_IOS_SLICE=build/ios-arm64/release/stage/core \
 KYLINKEYSTORE_ANDROID_LIB=/path/to/x86_64-android/lib \
 KYLINKEYSTORE_ANDROID_ABI=x86_64 \
-  python test/runners/e2e.py --lang rust --case E2E-23 --no-build
+  python test/runners/e2e.py --lang rust --case E2E-23 --no-build --real-os
 ```
+
+Real-OS validation is **opt-in**. Without `--real-os` (or
+`KYLINKEYSTORE_RUN_REAL_OS=1`) the harness neither resolves nor loads the core
+and records every store-touching case as a documented skip, so a local run
+cannot pop a system authorization dialog; only E2E-20 (artifact integrity) and
+E2E-21 (Go no-CGO fail-closed) run unconditionally. CI passes the opt-in
+(`--real-os` in the Woodpecker steps, `KYLINKEYSTORE_RUN_REAL_OS=1` on the
+GitHub test jobs) so the real backend stays covered. The Rust wrapper's
+real-store round trip uses the same variable:
+`KYLINKEYSTORE_RUN_REAL_OS=1 cargo test --workspace`.
 
 `E2E-23` builds nothing itself: each sample's `run.sh` stages the slice named by
 `KYLINKEYSTORE_IOS_SLICE` / `KYLINKEYSTORE_ANDROID_LIB` (with

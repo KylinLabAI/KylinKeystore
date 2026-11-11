@@ -66,6 +66,11 @@ jobs:
     name: Test (${{ matrix.os }})
     if: contains(github.event.inputs.RELEASE_TAG, '-rc')
     runs-on: ${{ matrix.os }}
+    # The Rust wrapper's real-store round trip and the E2E harness are opt-in so
+    # a developer's plain `cargo test` never prompts for keystore access; CI opts
+    # in so the real backend stays validated on every pre-release.
+    env:
+      KYLINKEYSTORE_RUN_REAL_OS: '1'
     strategy:
       fail-fast: false
       matrix:
@@ -435,7 +440,7 @@ jobs:
             lib="$(cygpath -w "$PWD/$lib")"
           fi
           KYLINKEYSTORE_LIB="$lib" python3 test/runners/e2e.py \
-            --no-build --lang python --case E2E-19 --strict
+            --no-build --lang python --case E2E-19 --strict --real-os
 
   # ------------------------------------------------------------------
   # Sample matrix (plan §6 Phase 6) — REQUIRED check: every platform×language
