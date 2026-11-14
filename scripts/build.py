@@ -109,6 +109,9 @@ CACHE_ROOT = BUILD_ROOT / ".cache"
 # `build/<platform>/<config>/dist/` root — an ignored-but-live second root keeps two artifact
 # roots and a `clean` that never fully cleans (OutputFolder §0). `build/dist/` is mandatory.
 DIST_ROOT = BUILD_ROOT / "dist"
+# CI slice packages are isolated from the release asset root: `publish` reads
+# DIST_ROOT only, so a slice can never be published by accident.
+SLICES_ROOT = DIST_ROOT / "slices"
 
 # KylinArtifacts central-store checkout (Engine term mapping table). `kyart` is NOT
 # a package-manager install — it ships inside the checkout. CI pins the checkout with
@@ -229,7 +232,10 @@ CORE_TRIPLES = {
     "linux-x64": "x86_64-unknown-linux-gnu",
     "windows-x64": "x86_64-pc-windows-msvc",
     "ios-arm64": "aarch64-apple-ios",
+    "ios-sim-arm64": "aarch64-apple-ios-sim",
+    "ios-sim-x64": "x86_64-apple-ios",
     "android-arm64": "aarch64-linux-android",
+    "android-x64": "x86_64-linux-android",
     "ohos-arm64": "aarch64-unknown-linux-ohos",
 }
 
@@ -243,12 +249,15 @@ CORE_LIBS = {
     "linux-x64": ("libkylinkeystore.so", "libkylinkeystore.a"),
     "windows-x64": ("kylinkeystore.dll", "kylinkeystore.lib"),
     "ios-arm64": ("libkylinkeystore.a", "libkylinkeystore.a"),
+    "ios-sim-arm64": ("libkylinkeystore.a", "libkylinkeystore.a"),
+    "ios-sim-x64": ("libkylinkeystore.a", "libkylinkeystore.a"),
     "android-arm64": ("libkylinkeystore.so", "libkylinkeystore.a"),
+    "android-x64": ("libkylinkeystore.so", "libkylinkeystore.a"),
     "ohos-arm64": ("libkylinkeystore.so", "libkylinkeystore.a"),
 }
 
 # Slices that ship the static library only (no shared object).
-STATIC_ONLY_SLICES = ("ios-arm64",)
+STATIC_ONLY_SLICES = ("ios-arm64", "ios-sim-arm64", "ios-sim-x64")
 
 # A wrapper stage copies the wrapper's own tree, dropping only local toolchain
 # caches. `.gitkeep` placeholders are bookkeeping, never package content.
@@ -268,19 +277,53 @@ PLATFORM_SLUGS = (
     "windows-x64",
     "linux-x64", "linux-arm64",
     "ios-arm64", "ios-sim-x64", "ios-sim-arm64",
-    "android-arm64",
+    "android-arm64", "android-x64",
     "ohos-arm64", "wasm32",
 )
 
-# Engine §3 "build-time vs publish-time": these slugs are used only for directories and the matrix, never in asset names
-BUILD_STAGE_ONLY = ("wasm32", "ios-sim-x64", "ios-sim-arm64")
+# Shape contract §4 — three target classes (D1 option A), NOT a two-way split.
+# BUILD_TIME_ONLY: directory/matrix only, no package of its own (wasm -> *-any).
+# CI_SLICE_SLUGS: real build outputs, packaged into the isolated slices namespace,
+# consumed by framework aggregation / simulator-emulator E2E cells, never published.
+# BUILD_STAGE_ONLY is kept as the union for the call sites that must reject these
+# slugs from the PUBLISH asset name; it no longer means "skip package".
+BUILD_TIME_ONLY = ("wasm32",)
+CI_SLICE_SLUGS = ("ios-sim-x64", "ios-sim-arm64", "android-x64")
+BUILD_STAGE_ONLY = BUILD_TIME_ONLY + CI_SLICE_SLUGS
+SLICES_SUBDIR = "slices"
+
+# Engine §3.2 (D-ABI-007): the Android emulator system-image ABI follows the HOST
+# CPU. `android-x64` is the CI slice that produces the x86_64 library and is
+# folded into the single published android-arm64 slice/AAR at aggregation. It is
+# never a publish-time asset, never a release-asset <platform> and never a
+# KylinArtifacts slot.
+ANDROID_ABI_DIRS = {"android-arm64": "arm64-v8a", "android-x64": "x86_64"}
+AAR_ABI_DIRS = ("arm64-v8a", "x86_64")
+
+
+def android_aar_abi_dirs():
+    """JNI ABI directories required inside the one published Android artifact."""
+    return tuple(ANDROID_ABI_DIRS[slug]
+                 for slug in ("android-arm64", "android-x64"))
+
+
+# CI slice names get their OWN regex (PackageConfig §8.1). It deliberately
+# excludes device slugs such as `android-arm64`: a publish-time target must never
+# masquerade as an emulator slice. The publish-time ASSET_NAME_RE below stays a
+# SEPARATE regex that excludes every slice-only slug (Engine §3.2).
+SLICE_ASSET_NAME_RE = re.compile(
+    r"^[a-z0-9]+(?:-[a-z0-9]+)*"
+    r"-v\d+(?:\.\d+)*(?:-rc\d+)?"
+    r"-(?:ios-sim-(?:arm64|x64)|android-x64)"
+    r"\.slices(?:\.tar\.gz|\.tgz|\.zip)$"
+)
 
 # Engine §3 capability vs producible: HOST_MATRIX below is what a host family CAN
-# cross-compile; this repo only ever produces these slugs. Every slug that has a
-# wrapper (desktop, mobile, OHOS/ArkTS) is producible; the wasm32 and iOS-simulator
-# slugs stay build-time-only so they can never enter a release asset name.
+# cross-compile; this repo only ever produces these slugs. Every CI slice is
+# producible (packaged into the isolated slices namespace, never published).
 PRODUCIBLE_PLATFORMS = ("any", "darwin-x64", "darwin-arm64", "linux-x64", "windows-x64",
-                        "ios-arm64", "android-arm64", "ohos-arm64")
+                        "ios-arm64", "ios-sim-x64", "ios-sim-arm64",
+                        "android-arm64", "android-x64", "ohos-arm64")
 
 
 # Engine §3: host → target matrix (the SOLE authoritative matrix — "if any document
@@ -292,13 +335,13 @@ PRODUCIBLE_PLATFORMS = ("any", "darwin-x64", "darwin-arm64", "linux-x64", "windo
 HOST_MATRIX = {
     "darwin": (
         "darwin-arm64", "darwin-x64", "ios-arm64", "ios-sim-arm64", "ios-sim-x64",
-        "android-arm64", "linux-arm64", "linux-x64", "ohos-arm64",
+        "android-arm64", "android-x64", "linux-arm64", "linux-x64", "ohos-arm64",
         "wasm32",
     ),
-    "windows": ("windows-x64", "windows-arm64", "android-arm64", "linux-arm64",
-                "linux-x64", "ohos-arm64", "wasm32"),
+    "windows": ("windows-x64", "windows-arm64", "android-arm64", "android-x64",
+                "linux-arm64", "linux-x64", "ohos-arm64", "wasm32"),
     "linux": (
-        "linux-x64", "linux-arm64", "android-arm64", "ohos-arm64",
+        "linux-x64", "linux-arm64", "android-arm64", "android-x64", "ohos-arm64",
         "wasm32",
     ),
 }
@@ -321,7 +364,9 @@ ASSET_NAME_RE = re.compile(
     r"^(?P<product>[a-z0-9]+(?:-[a-z0-9]+)*)"
     r"-(?P<version>v\d+(?:\.\d+)*(?:-rc\d+)?)"
     r"(?:-(?P<language>[a-z][a-z0-9]*))?"
-    r"-(?P<platform>any|(?:darwin|windows|linux|ios|android|ohos)-(?:x64|arm64))"
+    r"-(?P<platform>any"
+    r"|(?:darwin|windows|linux|ohos)-(?:x64|arm64)"
+    r"|(?:ios|android)-arm64)"
     r"(?P<ext>\.(?:tar\.)?[a-zA-Z0-9]+(?:\.[a-zA-Z0-9]+)*)$"
 )
 
@@ -546,7 +591,11 @@ def resolve_platform(platform_arg, allow_cross):
     if platform_arg not in allowed:
         fail("host '%s' cannot build '%s' (matrix: Engine §3; --allow-cross also does not open targets outside the set)"
              % (host, platform_arg))
-    if platform_arg != host_native() and platform_arg not in BUILD_STAGE_ONLY:
+    # Slice targets are cross-compiled by definition (simulator slices are never
+    # host-native). They MUST be asserted with --allow-cross (Shape contract §4).
+    if platform_arg in CI_SLICE_SLUGS and not allow_cross:
+        fail("CI slice target '%s' requires --allow-cross (Shape contract §4)" % platform_arg)
+    if platform_arg != host_native() and platform_arg not in BUILD_TIME_ONLY:
         # Plan Phase 4 accept: the mobile slices are a first-class build on
         # macOS, which ships both the iOS SDK (Xcode) and the documented Android
         # NDK. The explicit-cross gate stays for every other host/target pair.
@@ -929,14 +978,16 @@ def mobile_toolchain_env(platform_slug):
             "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_RUSTFLAGS":
                 "-L native=%s" % ohos_ndk_libdir(ndk),
         }
-    if platform_slug == "android-arm64":
+    if platform_slug in ("android-arm64", "android-x64"):
         ndk = _android_ndk()
+        arch = "aarch64" if platform_slug == "android-arm64" else "x86_64"
         if ndk is None:
-            fail("android-arm64 needs the Android NDK: set ANDROID_NDK_HOME (or "
+            fail("%s needs the Android NDK: set ANDROID_NDK_HOME (or "
                  "ANDROID_NDK_ROOT) to the NDK root, or install an NDK under "
-                 "$ANDROID_HOME/ndk, and install the `aarch64-linux-android` rust target")
+                 "$ANDROID_HOME/ndk, and install the `%s-linux-android` rust target"
+                 % (platform_slug, arch))
         base = (ndk / "toolchains" / "llvm" / "prebuilt" / _host_ndk_tag() / "bin"
-                / ("aarch64-linux-android%s-clang" % _android_api()))
+                / ("%s-linux-android%s-clang" % (arch, _android_api())))
         # Windows NDK ships an extension-less shell script plus a `.cmd` shim;
         # cargo can exec the shim but not the script (os error 193). Unix has
         # the extension-less executable only.
@@ -946,7 +997,7 @@ def mobile_toolchain_env(platform_slug):
         if linker is None:
             fail("Android NDK linker not found at %s (set KYLINKEYSTORE_ANDROID_API, "
                  "default 24)" % base)
-        return {"CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER": str(linker)}
+        return {"CARGO_TARGET_%s_LINUX_ANDROID_LINKER" % arch.upper(): str(linker)}
     if platform_slug == "ios-arm64":
         if host_key() != "darwin":
             fail("ios-arm64 requires a macOS host with Xcode (Engine §3 host matrix)")
@@ -960,6 +1011,21 @@ def mobile_toolchain_env(platform_slug):
         if probe.returncode != 0 or not probe.stdout.strip():
             fail("ios-arm64 needs the iPhoneOS SDK: `xcrun --sdk iphoneos --show-sdk-path` "
                  "failed (%s)" % probe.stderr.strip())
+        return {"SDKROOT": probe.stdout.strip()}
+    if platform_slug in ("ios-sim-arm64", "ios-sim-x64"):
+        if host_key() != "darwin":
+            fail("%s requires a macOS host with Xcode (Engine §3 host matrix)" % platform_slug)
+        try:
+            probe = subprocess.run(
+                ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-path"],
+                capture_output=True, text=True, check=False,
+            )
+        except FileNotFoundError:
+            fail("%s needs Xcode's `xcrun` on PATH (the simulator SDK is not installed)"
+                 % platform_slug)
+        if probe.returncode != 0 or not probe.stdout.strip():
+            fail("%s needs the iPhoneSimulator SDK: `xcrun --sdk iphonesimulator "
+                 "--show-sdk-path` failed (%s)" % (platform_slug, probe.stderr.strip()))
         return {"SDKROOT": probe.stdout.strip()}
     return {}
 
@@ -1128,6 +1194,102 @@ def stage_xcframework(staging, library, simulator_libraries=()):
             plistlib.dump(info, handle)
         rmtree(sim_dir)
     log("  xcframework " + str(output.relative_to(staging)))
+
+
+def stage_ci_slice(root, platform_slug, config, version):
+    """Stage one CI slice (Shape contract §4): `pkg/` under build/<slug>/<config>/.
+
+    A CI slice is a real build output (simulator / x86_64 emulator) but is never a
+    publish-time asset: `package --slices` archives `pkg/` into
+    build/dist/slices/, which `publish` never reads (Engine §3.2).
+    """
+    library = core_library(root, platform_slug, config)
+    if library is None or not library.is_file():
+        if DRY_RUN:
+            log("  [dry-run] CI slice library for %s not built yet" % platform_slug)
+            return
+        fail("CI slice library for %s not found at %s — run "
+             "`build --platform %s --lang rust --allow-cross` first"
+             % (platform_slug, library, platform_slug))
+    shared_name, static_name = CORE_LIBS[platform_slug]
+    static_only = platform_slug in STATIC_ONLY_SLICES
+    static = library if static_only else library.parent / static_name
+    if not static.is_file():
+        if DRY_RUN:
+            log("  [dry-run] static library for %s not built yet" % platform_slug)
+            return
+        fail("static library for %s not found at %s" % (platform_slug, static))
+    staging = root / "pkg"
+    rmtree(staging)
+    if not DRY_RUN:
+        (staging / "include").mkdir(parents=True, exist_ok=True)
+        (staging / "lib").mkdir(parents=True, exist_ok=True)
+    copy2(REPO_ROOT / "core" / "include" / "kylinkeystore.h",
+          staging / "include" / "kylinkeystore.h")
+    for doc in ("LICENSE", "README.md"):
+        copy2(REPO_ROOT / doc, staging / doc)
+    if not static_only:
+        copy2(library, staging / "lib" / shared_name)
+    copy2(static, staging / "lib" / static_name)
+    write_product_metadata(staging, platform_slug, version)
+    log("  CI slice %s staged (not a publish asset; see `package --slices`)" % platform_slug)
+
+
+def slice_asset_name(version, platform_slug, ext=".tar.gz"):
+    """CI-slice asset name. Deliberately separate from asset_name(): a slice is
+    never a publish-time asset and must never be validated by the §8 regex."""
+    name = "%s-%s-%s%s%s" % (PRODUCT, version, platform_slug, ".slices", ext)
+    if not SLICE_ASSET_NAME_RE.match(name):
+        fail("invalid CI slice name '%s': only %s are CI slice targets; a device "
+             "target must never masquerade as an emulator slice (PackageConfig "
+             "§8.1 / Engine §3.2)" % (name, ", ".join(CI_SLICE_SLUGS)))
+    return name
+
+
+def _package_slice(args, platform_slug):
+    """Emit one CI slice package into build/dist/slices/ (never build/dist/)."""
+    if platform_slug not in CI_SLICE_SLUGS:
+        fail("--slices is only valid for CI slice targets (Shape contract §4 / "
+             "Engine §3.2): '%s'; a device target such as 'android-arm64' "
+             "must never masquerade as an emulator slice" % platform_slug)
+    version = resolve_version(args.version, args.strict)
+    root = ensure_layout(platform_slug, args.config)
+    if not DRY_RUN:
+        SLICES_ROOT.mkdir(parents=True, exist_ok=True)
+    name = slice_asset_name(version, platform_slug)
+    target = SLICES_ROOT / name
+    log("package CI slice %s -> %s" % (platform_slug, target.relative_to(REPO_ROOT)))
+    members = []
+    for subdir in ("bin", "lib", "pkg"):
+        source = root / subdir
+        if source.is_dir():
+            members.extend(str(p.relative_to(root)) for p in sorted(source.rglob("*"))
+                           if p.is_file())
+    if not members:
+        msg = ("build/%s/{%s} is empty — run `build --platform %s --allow-cross` first"
+               % (platform_slug, ",".join(("bin", "lib", "pkg")), platform_slug))
+        if args.strict:
+            fail(msg + " (fatal under --strict)")
+        log("  Warning: " + msg)
+        return 0
+    if not DRY_RUN:
+        with tarfile.open(str(target), "w:gz") as tar:
+            abi_dir = ANDROID_ABI_DIRS.get(platform_slug)
+            for member in members:
+                path = root / member
+                if path.is_file():
+                    # Engine §3.2: an Android emulator slice carries its library
+                    # under the JNI ABI directory it will occupy inside the AAR.
+                    prefix = ("%s/jni/%s" % (platform_slug, abi_dir)
+                              if abi_dir else platform_slug)
+                    tar.add(str(path), arcname="%s/%s" % (prefix, member))
+        digest = hashlib.sha256(target.read_bytes()).hexdigest()
+        (SLICES_ROOT / (name + ".sha256")).write_text(
+            "%s  %s\n" % (digest, name), encoding="utf-8")
+        log("  sha256 %s %s" % (name, digest))
+    else:
+        log("  [dry-run] would archive " + str(target))
+    return 0
 
 
 def stage_core_slice(root, platform_slug, config, version):
@@ -1435,6 +1597,11 @@ def run_step(lang, phase, root, platform_slug, config, version="", strict=False)
                     "over core/, not a C-ABI binding (see scripts/README.md)")
                 return
             build_core(root, platform_slug, config)
+            if platform_slug in CI_SLICE_SLUGS:
+                # Shape contract §4: a CI slice is staged for `package --slices`
+                # (build/dist/slices/), never under a publish asset name.
+                stage_ci_slice(root, platform_slug, config, version)
+                return
             stage_core_slice(root, platform_slug, config, version)
             return
         if lang in WRAPPER_TOKENS:
@@ -1913,19 +2080,47 @@ def _assert_thin(staged, strict):
                      % (asset, hit))
 
 
+def _item_matches_langs(name, selected):
+    """True when a staged item belongs to one of the selected `--lang` values.
+
+    A core slice carries no `<language>` segment (it is the compiled core), so it
+    belongs to `rust`; every wrapper asset is matched through WRAPPER_TOKENS
+    (e.g. `--lang node` -> `js`, `--lang cpp` -> `cplusplus`). Unparsable names are
+    kept: `package` must never silently drop a deliverable it cannot classify.
+    """
+    match = ASSET_NAME_RE.match(name)
+    if not match:
+        return True
+    language = match.group("language")
+    if language is None:
+        return "rust" in selected
+    return any(WRAPPER_TOKENS.get(lang) == language for lang in selected)
+
+
 def cmd_package(args):
-    """ScriptContract §2.4: input in build/<p>/<c>/, output collected into the SINGLE delivery-staging root build/dist/ (OutputFolder §0 / Engine §2 / SKILL.md)."""
-    # Note: no BUILD_STAGE_ONLY branch here. `resolve_platform` refuses every
-    # build-time-only slug for this repo (PRODUCIBLE_PLATFORMS — KylinKeystore ships
-    # desktop slices + `-any` wrappers only), so anything reaching this point has a
-    # native tarball or is `any`.
+    """ScriptContract §2.4: input in build/<p>/<c>/, output collected into the SINGLE delivery-staging root build/dist/ (OutputFolder §0 / Engine §2 / SKILL.md). CI slices are emitted into the isolated build/dist/slices/ namespace."""
     platform_slug = resolve_platform(args.platform, args.allow_cross)
+    if platform_slug in BUILD_TIME_ONLY and not getattr(args, "slices", False):
+        # wasm32 has no package of its own: it is delivered as a *-any binding
+        # asset (jslite-any carries the compiled module).
+        log("  build-time-only target '%s' has no native package "
+            "(delivered as jslite-any)" % platform_slug)
+        return 0
+    if platform_slug in CI_SLICE_SLUGS or getattr(args, "slices", False):
+        # CI slices ARE packaged (Shape contract §4 / ScriptContract §2.4). Output
+        # goes to the isolated namespace so `publish` can never see it.
+        return _package_slice(args, platform_slug)
     version = resolve_version(args.version, args.strict)
     root = ensure_layout(platform_slug, args.config)
     pkg = DIST_ROOT
     if not DRY_RUN:
         DIST_ROOT.mkdir(parents=True, exist_ok=True)
     log("package %s %s %s" % (PRODUCT, version, platform_slug))
+    # ScriptContract §3.1: `--lang <l>` narrows the collection to that binding's
+    # assets, so CI can package one binding per row (shape-coverage gate).
+    selected_langs = None
+    if args.lang and args.lang != "all":
+        selected_langs = set(ordered_langs(select_langs(args.lang, args.strict)))
     collected = []
     # PACKAGE_SOURCES (above) decides WHICH subdirectories are delivery-ready.
     # SDK repos that wrap their deliverable into `pkg/` must narrow it to ("pkg",)
@@ -1938,6 +2133,11 @@ def cmd_package(args):
         for item in sorted(source.iterdir()):
             if item.is_file():
                 collected.append(item)
+    if selected_langs is not None:
+        # `--lang` is a collection filter, applied BEFORE naming/collision checks so
+        # a per-binding package row never reports another binding's asset.
+        collected = [item for item in collected
+                     if _item_matches_langs(item.name, selected_langs)]
     staged = {}
     for item in collected:
         # split_ext (not Path.suffix) so `.tar.gz` stays `.tar.gz` and the store
@@ -2246,7 +2446,7 @@ def cmd_publish(args):
     else:
         cmd_build(args)
         cmd_package(args)
-        staged = list(DIST_ROOT.iterdir()) if DIST_ROOT.is_dir() else []
+        staged = [p for p in DIST_ROOT.iterdir() if p.is_file()] if DIST_ROOT.is_dir() else []
     version = resolve_version(args.version, args.strict)
     # PackageConfig §8 is the authoritative implementation: `--release-type` MUST
     # be derived with this exact test and the derivation must not be written twice
@@ -2448,6 +2648,9 @@ def main():
     add_common(p_clean)
     p_package = subparsers.add_parser("package", help="collect and rename (ScriptContract §2.4)")
     add_common(p_package)
+    p_package.add_argument("--slices", action="store_true",
+                           help="package a CI slice (ios-sim-* / android-x64) into "
+                                "build/dist/slices/; never a publish asset (Shape contract §4)")
     p_publish = subparsers.add_parser("publish", help="build + publish (ScriptContract §2.5)")
     add_common(p_publish)
     # `cmd_publish` falls back to `cmd_build(args)`/`cmd_test(args)` with its own

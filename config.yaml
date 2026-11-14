@@ -1,0 +1,44 @@
+app:
+  schema_version: 1
+  name: KylinKeystore
+  project_form: sdk
+  chinese_brand: KylinKeystore
+  english_brand: KylinKeystore
+  full_name: KylinKeystore
+  copyright_name: KylinKeystore Software V1.0
+  description: Cross-language, transparent secret storage backed by the OS keystore
+    (macOS Keychain, Linux Secret Service, Windows Credential Manager).
+  source_repo: https://gitee.com/KylinLab/KylinKeystore.git
+  local_folder: ~/dev/Workspace/KylinKeystore/KylinKeystore
+  distribution:
+    sdk_package:
+      channels: []
+      bindings:
+      - dart
+      - go
+      - node
+      - rust
+      - swift
+    waivers:
+    - id: WVR-001
+      scope: sdk_package.channels
+      reason: 'SDK route A: every release asset (native core slices + thin wrapper
+        packages) goes to the KylinArtifacts central store, which is the default destination
+        and not a declarable distribution channel; there is no GitHub/Gitee product
+        Release or app-store channel to declare.'
+      evidence: KylinLab.OPC.Engineering/projects/KylinKeystore/todo/README.md
+      owner: QA/Release Manager
+      expires: 2027-06-30
+    - id: WVR-002
+      scope: observed:crates
+      reason: core/Cargo.toml is a Rust library manifest consumed as a path dependency
+        by wrappers/rust; the core is never published to crates.io (the compiled core
+        ships as per-platform KylinArtifacts slices, and `rust` intentionally produces
+        no `rust-any` asset).
+      evidence: 'scripts/build.py (run_step: `--lang rust` stages core slices only)'
+      owner: QA/Release Manager
+      expires: 2027-06-30
+  mirror:
+    source: /Users/kylin/dev/KylinLab.OPC/kylin_app/apps/KylinKeystore/config.yaml
+    source_sha256: 9941830f25a9b5a747bb8da57dcfa348169ba3dc0fa273c89f877fe6a7fcad8f
+    body_sha256: 67d8a970afd4ac3db98dbe18b8024b79c41c4264d29feef8195f89bf139122c2

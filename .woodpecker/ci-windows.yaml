@@ -112,6 +112,12 @@ steps:
       - rustup target add aarch64-linux-android
       - python %SCRIPT% build --platform android-arm64 --lang rust --version "%TAG%" --allow-cross --strict
       - python %SCRIPT% package --platform android-arm64 --version "%TAG%" --allow-cross --strict
+      # ── CI slice: android-x64 (Shape contract §4 / Engine §3.2) ────────────
+      # x86_64 Android emulator slice: a real build output consumed by emulator
+      # E2E, NEVER a publish asset (`--slices` -> build/dist/slices/).
+      - rustup target add x86_64-linux-android
+      - python %SCRIPT% build --platform android-x64 --lang rust --version "%TAG%" --allow-cross --strict
+      - python %SCRIPT% package --platform android-x64 --slices --version "%TAG%" --allow-cross --strict
       # ── OHOS pair (R8): core slice + the platform-bound arkts wrapper ───────
       # DevEco SDK is on this agent (OHOS_SDK_ROOT / DEVECO_SDK_HOME). `arkts`
       # alone only STAGES the wrapper (stage_wrapper_arkts compiles the core but

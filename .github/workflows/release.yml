@@ -67,6 +67,31 @@ permissions:
   contents: read
 
 jobs:
+  # ─── Repo shape gate (Shape contract §4, fail-closed) ───────────────
+  # `scripts/audit_shape_coverage.py` is a verbatim vendored copy of the
+  # app-ci-workflow-creator auditor: exit 0 = full coverage, 1 = findings,
+  # 2 = missing/unparseable input. Proves every detected binding has its
+  # `package --lang <l>` row and every CI slice has `build` + `--slices` rows.
+  shape-gate:
+    name: Repo shape gate (bindings + CI slices)
+    if: startsWith(github.event.inputs.RELEASE_TAG, 'v') && !contains(github.event.inputs.RELEASE_TAG, '-rc')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.RELEASE_TAG }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - name: Shape coverage gate (fail-closed)
+        run: |
+          python3 scripts/audit_shape_coverage.py \
+            --shape ci/repo-shape.json \
+            --generated-dir .github/workflows \
+            --build-py scripts/build.py \
+            --require-ci-slices \
+            --json
+
   # ─── Guard: skip expensive builds when no official tag present ──
   no-tag-info:
     if: ${{ !startsWith(github.event.inputs.RELEASE_TAG, 'v') || contains(github.event.inputs.RELEASE_TAG, '-rc') }}
@@ -124,6 +149,19 @@ jobs:
           - os: ubuntu-latest
             platform: any
             langs: cpp,go,python,swift,dart,node,js-lite,java,kotlin
+          # CI SLICES (Shape contract §4 / Engine §3.2): build outputs for
+          # simulator/emulator E2E, written to build/dist/slices/ and NEVER
+          # published (`publish` reads neither that directory nor these artisan
+          # names).
+          - os: macos-latest
+            platform: ios-sim-arm64
+            langs: rust
+          - os: macos-latest
+            platform: ios-sim-x64
+            langs: rust
+          - os: ubuntu-latest
+            platform: android-x64
+            langs: rust
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout source code
@@ -146,7 +184,7 @@ jobs:
         if: contains(matrix.langs, 'js-lite')
         run: rustup target add wasm32-unknown-unknown
       - name: Add mobile Rust targets (OD-1 core slices)
-        if: matrix.platform == 'ios-arm64' || matrix.platform == 'android-arm64'
+        if: matrix.platform == 'ios-arm64' || matrix.platform == 'android-arm64' || startsWith(matrix.platform, 'ios-sim-') || matrix.platform == 'android-x64'
         run: |
           if [ "${{ matrix.platform }}" = "ios-arm64" ]; then
             # The shipped xcframework carries a simulator slice as well as the
@@ -154,9 +192,28 @@ jobs:
             # simulator triples), so all three std targets are required — a
             # cold runner without them fails inside `cargo build --target`.
             rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+          elif [ "${{ matrix.platform }}" = "ios-sim-arm64" ]; then
+            rustup target add aarch64-apple-ios-sim
+          elif [ "${{ matrix.platform }}" = "ios-sim-x64" ]; then
+            rustup target add x86_64-apple-ios
+          elif [ "${{ matrix.platform }}" = "android-x64" ]; then
+            rustup target add x86_64-linux-android
           else
             rustup target add aarch64-linux-android
           fi
+      # The hosted ubuntu image preinstalls the Android SDK + NDK and exports
+      # ANDROID_NDK_LATEST_HOME; build.py reads ANDROID_NDK_HOME/ANDROID_NDK_ROOT.
+      - name: Provision Android NDK (Android rows)
+        if: matrix.platform == 'android-arm64' || matrix.platform == 'android-x64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ndk="${ANDROID_NDK_LATEST_HOME:-}"
+          if [ -z "$ndk" ] || [ ! -d "$ndk" ]; then
+            echo "::error::no Android NDK on the runner (ANDROID_NDK_LATEST_HOME='$ndk')"
+            exit 1
+          fi
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
 
       - name: Restore build cache
         uses: actions/cache@v4
@@ -188,6 +245,9 @@ jobs:
           echo "✓ Version check passed"
 
       - name: Build + package (two script calls; --strict is MANDATORY in CI)
+        # CI slice rows use the `--slices` step below; every other row builds a
+        # publish-time target.
+        if: matrix.platform != 'ios-sim-arm64' && matrix.platform != 'ios-sim-x64' && matrix.platform != 'android-x64'
         # `shell: bash` is REQUIRED on the windows row (`"$SCRIPT"` is not pwsh).
         shell: bash
         run: |
@@ -198,12 +258,43 @@ jobs:
           # from one runner per OS, so pass it unconditionally.
           python3 "$SCRIPT" build --platform "${{ matrix.platform }}" --lang "${{ matrix.langs }}" --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
           python3 "$SCRIPT" package --platform "${{ matrix.platform }}" --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+          # Shape contract (§"client+sdk"): exactly one `package --lang <l>` per
+          # detected binding. A core row packages its own slice by binding name.
+          if [ "${{ matrix.langs }}" = "rust" ]; then
+            python3 "$SCRIPT" package --lang rust --platform "${{ matrix.platform }}" --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+          fi
+          # The `any` row is the single producer of the thin wrapper assets.
+          if [ "${{ matrix.platform }}" = "any" ]; then
+            python3 "$SCRIPT" package --lang dart --platform any --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+            python3 "$SCRIPT" package --lang go --platform any --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+            python3 "$SCRIPT" package --lang node --platform any --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+            python3 "$SCRIPT" package --lang swift --platform any --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+          fi
+      - name: Build + package CI slice (--slices; never a publish asset)
+        if: matrix.platform == 'ios-sim-arm64' || matrix.platform == 'ios-sim-x64' || matrix.platform == 'android-x64'
+        shell: bash
+        run: |
+          python3 "$SCRIPT" build --platform "${{ matrix.platform }}" --lang rust --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+          python3 "$SCRIPT" package --platform "${{ matrix.platform }}" --slices --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+      - name: Upload CI slice artifact
+        if: matrix.platform == 'ios-sim-arm64' || matrix.platform == 'ios-sim-x64' || matrix.platform == 'android-x64'
+        uses: actions/upload-artifact@v4
+        with:
+          # Distinct prefix: `publish` merges `<product>-<version>-*`, so a slice
+          # artifact must never match that pattern.
+          name: ci-slices-${{ matrix.platform }}-${{ github.event.inputs.RELEASE_TAG }}
+          path: build/dist/slices/*
+          retention-days: 1
+          if-no-files-found: error
 
       - name: List staged assets (debug)
+        if: matrix.platform != 'ios-sim-arm64' && matrix.platform != 'ios-sim-x64' && matrix.platform != 'android-x64'
         shell: bash
         run: ls -la build/dist/ || echo "  (no matching files found)"
 
       - name: Upload artifacts
+        # CI slice rows upload through the dedicated (non-publish) artifact above.
+        if: matrix.platform != 'ios-sim-arm64' && matrix.platform != 'ios-sim-x64' && matrix.platform != 'android-x64'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.PRODUCT }}-${{ github.event.inputs.RELEASE_TAG }}-${{ matrix.platform }}
