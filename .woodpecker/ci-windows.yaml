@@ -123,7 +123,8 @@ steps:
       # alone only STAGES the wrapper (stage_wrapper_arkts compiles the core but
       # does not stage it), and `cmd_build` wipes `pkg/` per invocation, so `rust`
       # and `arkts` MUST be named in the SAME build call. `package` then emits
-      # BOTH `ohos-arm64` and `arkts-ohos-arm64`.
+      # BOTH `ohos-arm64` and `arkts-ohos-arm64`. The SDK tree here has no
+      # `.cmd` clang wrapper, so the script synthesises one in build/.toolchain.
       - rustup target add aarch64-unknown-linux-ohos
       - python %SCRIPT% build --platform ohos-arm64 --lang rust,arkts --version "%TAG%" --allow-cross --strict
       - python %SCRIPT% package --platform ohos-arm64 --version "%TAG%" --allow-cross --strict

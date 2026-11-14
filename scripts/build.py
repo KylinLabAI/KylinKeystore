@@ -940,17 +940,36 @@ def _ohos_ndk():
 def _ohos_clang():
     """The OHOS arm64 clang driver from the NDK, or None when unavailable.
 
-    Windows ships the driver as an extension-less shell script plus a `.cmd`
-    shim; cargo can exec the shim but not the script (os error 193), so the
-    shim is preferred there (same rule as the Android NDK linker below).
+    Windows ships the driver as an extension-less POSIX shell script plus, on a
+    properly provisioned Windows SDK, a `.cmd` shim; cargo can exec the shim but
+    not the script (os error 193), so the shim is preferred there (same rule as
+    the Android NDK linker below). Some DevEco trees carry only `clang.exe` and
+    the POSIX wrappers (they are assembled from a Linux SDK), and the SDK mount
+    is not always writable for the agent, so an equivalent shim is materialised
+    inside the build tree instead of patching the SDK.
     """
     ndk = _ohos_ndk()
     if ndk is None:
         return None
-    base = ndk / "llvm" / "bin" / "aarch64-unknown-linux-ohos-clang"
-    candidates = ([base.with_name(base.name + ".cmd"), base]
-                  if host_key() == "windows" else [base])
-    return next((c for c in candidates if c.is_file()), None)
+    bin_dir = ndk / "llvm" / "bin"
+    base = bin_dir / "aarch64-unknown-linux-ohos-clang"
+    if host_key() != "windows":
+        return base if base.is_file() else None
+    shim = base.with_name(base.name + ".cmd")
+    if shim.is_file():
+        return shim
+    clang_exe = bin_dir / "clang.exe"
+    if not clang_exe.is_file():
+        return base if base.is_file() else None
+    generated = BUILD_ROOT / ".toolchain" / "ohos" / (base.name + ".cmd")
+    generated.parent.mkdir(parents=True, exist_ok=True)
+    generated.write_text(
+        "@echo off\r\n"
+        "\"%s\" -target aarch64-linux-ohos --sysroot=\"%s\" -D__MUSL__ %%*\r\n"
+        % (clang_exe, (ndk / "sysroot")),
+        encoding="ascii",
+    )
+    return generated
 
 
 def ohos_ndk_libdir(ndk):
