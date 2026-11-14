@@ -863,13 +863,39 @@ print('backend', ks.backend_name())
 print('codes', ','.join('%s=%s' % item for item in sorted(codes.items())))
 sys.exit(0 if all(code == 'backend_unavailable' for code in codes.values()) else 1)
 """
-    # A fresh D-Bus session has no Secret Service provider, and `pass` was
-    # verified absent above. The environment keeps a normal PATH so
-    # dbus-run-session can exec dbus-daemon.
+    # `pass` was verified absent above, but a DEFAULT session bus is not
+    # enough: a host that ships an activatable provider still answers
+    # org.freedesktop.secrets on demand (this fleet's hub carries
+    # gnome-keyring, whose /usr/share/dbus-1/services/org.freedesktop.secrets.service
+    # is activated by the session bus), so the "no Secret Service" precondition
+    # would never hold. Run the probe on a bus whose configuration declares NO
+    # <servicedir>: the name then resolves to ServiceUnknown, which is exactly
+    # the session this case is defined on. The environment keeps a normal PATH
+    # so dbus-run-session can exec dbus-daemon.
     env = python_env(library)
-    result = subprocess.run(
-        [dbus_run_session, sys.executable, "-c", script],
-        env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
+    with tempfile.TemporaryDirectory(prefix="kylinkeystore-e2e-nosvc-") as busdir:
+        bus_conf = Path(busdir) / "no-services.conf"
+        bus_conf.write_text(
+            "<!DOCTYPE busconfig PUBLIC"
+            ' "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"\n'
+            ' "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">\n'
+            "<busconfig>\n"
+            "  <type>session</type>\n"
+            "  <keep_umask/>\n"
+            "  <listen>unix:tmpdir=/tmp</listen>\n"
+            "  <auth>EXTERNAL</auth>\n"
+            '  <policy context="default">\n'
+            '    <allow send_destination="*" eavesdrop="true"/>\n'
+            '    <allow eavesdrop="true"/>\n'
+            '    <allow own="*"/>\n'
+            "  </policy>\n"
+            "</busconfig>\n",
+            encoding="utf-8",
+        )
+        result = subprocess.run(
+            [dbus_run_session, "--config-file=%s" % bus_conf,
+             sys.executable, "-c", script],
+            env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
     if result.returncode != 0:
         return "fail", "no-keyring probe did not fail closed: %s" % _short(result)
     if not all("%s=backend_unavailable" % op in result.stdout for op in ("set", "get", "exists")):

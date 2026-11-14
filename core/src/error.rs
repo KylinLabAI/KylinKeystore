@@ -57,6 +57,16 @@ pub(crate) fn map_keyring_err(service: &str, e: keyring_core::Error) -> SecretEr
             service: service.to_string(),
             detail: e.to_string(),
         },
+        // `keyring`'s v1 `Entry::new` reports this when the platform store
+        // could not be initialised at all (on Linux: the Secret Service is not
+        // on the session bus, so `zbus::Service::new` fails). It replaces the
+        // real initialisation error, so it is the "no backend" signal and must
+        // stay `BackendUnavailable` — the variant every wrapper and E2E-17
+        // treat as "no keystore, fail closed, no fallback".
+        keyring_core::Error::NoDefaultStore => SecretError::BackendUnavailable {
+            service: service.to_string(),
+            detail: e.to_string(),
+        },
         keyring_core::Error::NoStorageAccess(_) => SecretError::AccessDenied {
             service: service.to_string(),
             detail: e.to_string(),
@@ -148,6 +158,10 @@ mod tests {
             keyring_core::Error::PlatformFailure(Box::new(io_err)),
         );
         assert!(matches!(platform, SecretError::BackendUnavailable { .. }));
+        // A store that could not be initialised at all (no Secret Service on
+        // the bus) is the "no backend" case, never a generic Other.
+        let no_store = map_keyring_err("svc", keyring_core::Error::NoDefaultStore);
+        assert!(matches!(no_store, SecretError::BackendUnavailable { .. }));
         let storage = map_keyring_err(
             "svc",
             keyring_core::Error::NoStorageAccess(Box::new(std::io::Error::other("denied"))),
