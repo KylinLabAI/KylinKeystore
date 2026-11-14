@@ -4,6 +4,7 @@ Run with: python3 -m unittest discover -s test/integration -v
 """
 
 import re
+import shutil
 import subprocess
 import sys
 import unittest
@@ -26,9 +27,23 @@ class BuildEntryTests(unittest.TestCase):
 
     def test_publish_dry_run_does_not_break_on_e2e_namespace(self):
         # cmd_publish reuses cmd_build(args) whose parser has no --e2e option.
-        # A bare worktree has no staged assets, so the expected end state is
-        # the "nothing to publish" precondition — NOT an AttributeError.
-        proc = run_build("publish", "--dry-run")
+        # The precondition is a bare staging root: the expected end state is
+        # the "nothing to publish" message — NOT an AttributeError. CI runs this
+        # suite after the packaging rows in the same workspace, so a populated
+        # build/dist would legitimately fail the version check (Engine §4.3);
+        # hide whatever is staged so the assertion stays about the parser.
+        dist = ROOT / "build" / "dist"
+        hidden = ROOT / "build" / "dist.__bare_tree__"
+        if hidden.exists():
+            shutil.rmtree(hidden)
+        relocated = dist.exists()
+        if relocated:
+            dist.rename(hidden)
+        try:
+            proc = run_build("publish", "--dry-run")
+        finally:
+            if relocated:
+                hidden.rename(dist)
         self.assertNotIn("AttributeError", proc.stdout + proc.stderr)
         self.assertIn("publish kylinkeystore", proc.stdout)
         self.assertIn("nothing to publish", proc.stderr)
