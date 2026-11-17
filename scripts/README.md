@@ -6,7 +6,7 @@ what the CI runner runs (ScriptContract §0 / §2; Engine §4.1).
 Recommended path: `scripts/build.py` — the only accepted filename (legacy aliases such as `build.sh`
 must not be reintroduced; see Engine §2 / ScriptContract §0).
 
-## Subcommands (ScriptContract §2; `dev` is optional)
+## Subcommands (ScriptContract §2; missing any of the six required is non-compliant — only `deps` is optional)
 
 | Call | Purpose | Network |
 |------|---------|:---:|
@@ -16,8 +16,10 @@ must not be reintroduced; see Engine §2 / ScriptContract §0).
 | `build package --platform <p> --version <v> [--allow-cross]` | collect + rename by asset name, land in `build/dist/` (delivery staging root) | No |
 | `build publish …` | build + publish to KylinArtifacts (the only step that necessarily touches the network) | Yes |
 
-`dev` is omitted entirely: this repo has no dev/hot-reload loop and therefore no `dev` subcommand.
-No `fail()` placeholder, no dead subcommand.
+`dev` is the `sdk` form: it builds the core (`cargo build` into
+`build/<platform>/debug/obj`) and ends at the staged artifact banner. This library
+ships no runnable example in-repo, so `launch` is `None` by declaration (legal only
+for the `sdk` / pure `service` forms).
 
 ## Parameters (ScriptContract §3)
 

@@ -2,7 +2,7 @@
 
 This guide explains how to rebuild KylinKeystore locally and exercise it, for feature verification and daily development.
 
-All commands run from the repository root (the directory that contains `scripts/`). The single cross-platform entry point is `scripts/build.py` (stdlib-only Python 3; macOS / Linux / Windows). There is no `dev` subcommand: KylinKeystore is a **secret-storage SDK** (Rust core + stable C ABI + language bindings), not an application or a service, so "launch" means loading the built library from a wrapper, the Rust facade, or the conformance runner.
+All commands run from the repository root (the directory that contains `scripts/`). The single cross-platform entry point is `scripts/build.py` (stdlib-only Python 3; macOS / Linux / Windows). KylinKeystore is a **secret-storage SDK** (Rust core + stable C ABI + language bindings), so `dev` uses the `sdk` form: it builds the core (debug) and ends at the staged-artifact banner. This repo ships no runnable example, so `DEV_PLAN.launch` is `None` by declaration.
 
 ---
 
@@ -158,7 +158,7 @@ python3 scripts/build.py publish --version v0.1.0 --strict
 
 ## Key notes
 
-- **No `dev` subcommand.** The CLI is `build | test | clean[:artifact|:obj|:cache|:all] | package | publish`; the daily loop is `build` + `test`.
+- **`dev` is the `sdk` form with no launch command.** It builds the core (debug); `python3 scripts/build.py dev --dry-run` prints the plan with zero side effects. The daily gate remains `build` + `test`.
 - **`build/` is the only artifact root**: `build/<platform>/<config>/{gen,obj,lib,bin,stage,test,pkg}`, `build/dist/` (delivery staging), `build/.cache/`. The old root `dist/` was deleted; `clean` must not delete `build/.cache` unless you explicitly ask.
 - **Security invariants** (treat a violation as a defect): `RedactedSecret` implements no `Debug` / `Display` / `Serialize` / `Deserialize` / `Deref`, `expose()` is the only read path; the SDK never reads secrets from env vars or argv; `kylinkeystore_get` writes into a caller-owned buffer and nothing is printed or logged; backend errors map onto the shared error variants without leaking raw detail.
 - **Environment variables**: `KYLINKEYSTORE_LIB` / `KYLINKEYSTORE_DIR` (library resolution), `KYLINARTIFACTS_DIR` / `KYLIN_OPC_DIR` / `KYLINARTIFACTS_VERSION` (publish tooling). No secret is ever passed through the environment.
