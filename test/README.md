@@ -26,6 +26,7 @@ deliberately omitted suites.
 | `test/runners/` | in-repo smoke + cross-language conformance + the retired plan's E2E-01…23 harness | `test/runners/conformance.py`, `test/runners/e2e.py` |
 | `test/fixtures/` | shared `cases.json` for the in-repo conformance layer | consumed by `test/runners/` |
 | `test/tools/` | shared helpers (`canonical_json.py`) used by every suite | imported, never a standalone entry |
+| `test/performance/` | **omitted**: no load/soak SLO is defined for the secret-storage contract, so no empty suite is created | — |
 
 `test/e2e/` is designed to stay isolated from `core/`, `wrappers/` and
 `build/`: it declares the SDK through a committed declaration + lock and its
