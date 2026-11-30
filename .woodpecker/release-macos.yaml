@@ -1,0 +1,116 @@
+# .woodpecker/release-macos.yaml
+#
+# KylinKeystore SDK — OFFICIAL RELEASE (vX.Y.Z, no -rc): the macOS BUILDER.
+# One workflow per file; sibling release files are chained by workflow-level
+# `depends_on:` (release-verify -> this file and release-windows -> release-hub).
+#
+# macOS owns darwin-x64/arm64 + ios-arm64 native core slices and all thin -any
+# wrappers whose toolchain is on this host, including the JVM wrappers. Android,
+# OHOS, Windows and WSL2 Linux cores are built by release-windows.yaml. Simulator
+# and emulator slices belong to the ci-* track, not the release track.
+#
+# Route A: KylinArtifacts only. No GitHub/Gitee product release is created by
+# this workflow; the hub calls the single build.py publish endpoint.
+labels: { platform: darwin/amd64 }
+depends_on: [ release-verify ]
+when:
+  event: [ tag, manual ]
+  # Plain expr-lang; no dollar-brace sequence may appear here. The in-script
+  # guard below is the second layer of the official-only track selection.
+  evaluate: 'not ((RELEASE_TAG + CI_COMMIT_TAG) contains "-rc")'
+steps:
+  - name: build-macos
+    image: bash
+    environment:
+      PRODUCT: kylinkeystore
+      SCRIPT: scripts/build.py
+    commands:
+      - export TAG="${RELEASE_TAG:-${CI_COMMIT_TAG}}"
+      - |
+        case "$${RELEASE_TAG}$${CI_COMMIT_TAG}" in
+          *-rc*) echo "pre-release $${RELEASE_TAG}: release-macos skipped (use the ci-* track)."; exit 0;;
+        esac
+      # darwin-arm64 and ios-arm64 are cross targets from this Intel agent;
+      # the iOS xcframework also carries the two simulator slices, so those
+      # standard-library targets are required by the package step. js-lite
+      # compiles the wasm core, so wasm32 is required too.
+      - rustup target add aarch64-apple-darwin
+      - rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+      - rustup target add wasm32-unknown-unknown
+      # Thin wrappers are platform-independent and are staged only by the any
+      # row. Java/Kotlin live here because macOS is the host with Gradle; the
+      # Windows agent has no Gradle launcher.
+      - python3 "$SCRIPT" build --platform any --lang cpp,python,go,swift,dart,node,js-lite,java,kotlin --version "$TAG" --allow-cross --strict
+      - python3 "$SCRIPT" package --lang cpp,python,go,swift,dart,node,js-lite,java,kotlin --platform any --version "$TAG" --allow-cross --strict
+      # One explicit package row per delivered thin wrapper (shape contract).
+      - python3 "$SCRIPT" package --lang dart --platform any --version "$TAG" --allow-cross --strict
+      - python3 "$SCRIPT" package --lang go --platform any --version "$TAG" --allow-cross --strict
+      - python3 "$SCRIPT" package --lang node --platform any --version "$TAG" --allow-cross --strict
+      - python3 "$SCRIPT" package --lang swift --platform any --version "$TAG" --allow-cross --strict
+      - python3 "$SCRIPT" package --lang java --platform any --version "$TAG" --allow-cross --strict
+      - python3 "$SCRIPT" package --lang kotlin --platform any --version "$TAG" --allow-cross --strict
+      # Publishable native core slices; simulator/emulator slices stay on ci-*.
+      - python3 "$SCRIPT" build --platform darwin-arm64 --lang rust --version "$TAG" --allow-cross --strict
+      - python3 "$SCRIPT" package --platform darwin-arm64 --version "$TAG" --allow-cross --strict
+      - python3 "$SCRIPT" package --lang rust --platform darwin-arm64 --version "$TAG" --allow-cross --strict
+      - python3 "$SCRIPT" build --platform darwin-x64 --lang rust --version "$TAG" --allow-cross --strict
+      - python3 "$SCRIPT" package --platform darwin-x64 --version "$TAG" --allow-cross --strict
+      - python3 "$SCRIPT" package --lang rust --platform darwin-x64 --version "$TAG" --allow-cross --strict
+      - python3 "$SCRIPT" build --platform ios-arm64 --lang rust --version "$TAG" --allow-cross --strict
+      - python3 "$SCRIPT" package --platform ios-arm64 --version "$TAG" --allow-cross --strict
+      - python3 "$SCRIPT" package --lang rust --platform ios-arm64 --version "$TAG" --allow-cross --strict
+      - ls -l build/dist/
+      # Push build/dist to the zero-credential LAN bridge. The mount point is
+      # keyed by repo + pipeline number because /tmp and the share are shared
+      # between repos on this agent; a fixed path would collide.
+      - |
+        MP_KEY="$CI_REPO_OWNER-$CI_REPO_NAME-$CI_PIPELINE_NUMBER"
+        MP="/tmp/km-art-$MP_KEY"
+        diskutil unmount force "$MP" 2>/dev/null || true
+        if mount | grep -q " on $MP "; then
+          echo "$MP is still mounted after a forced unmount - fix the host, then re-run" >&2
+          exit 1
+        fi
+        mkdir -p "$MP"
+        if ! mount_smbfs //guest@192.168.3.158/artifacts "$MP"; then
+          echo "mount_smbfs FAILED for $MP" >&2
+          echo "grant network-volume access in the GUI session on the mac, then re-run" >&2
+          exit 1
+        fi
+        # A successful mount can still be unwritable (EPERM). Probe a real
+        # create before the push; on EPERM use the same payload over SSH so the
+        # run is still publishable without the GUI grant.
+        rmdir "$MP/.probe-$MP_KEY" 2>/dev/null || true
+        if ! mkdir "$MP/.probe-$MP_KEY" 2>/dev/null; then
+          echo "mounted $MP but it is NOT writable (EPERM) - using the SSH fallback" >&2
+          diskutil unmount force "$MP" || true
+          rmdir "$MP" 2>/dev/null || true
+          SSH_DEST="/home/kylinlab/woodpecker/artifacts-ssh/$CI_REPO_OWNER-$CI_REPO_NAME/$CI_PIPELINE_NUMBER"
+          HOME=/Users/kylin ssh -o BatchMode=yes kylinlab@192.168.3.158 \
+            "set -e; rm -rf '$SSH_DEST/macos'; mkdir -p '$SSH_DEST/macos/dist' '$SSH_DEST/_meta'"
+          tar -C build/dist -czf - . | HOME=/Users/kylin ssh -o BatchMode=yes kylinlab@192.168.3.158 \
+            "tar -C '$SSH_DEST/macos/dist' -xzf -"
+          { echo "repo=$CI_REPO";            echo "owner=$CI_REPO_OWNER"
+            echo "name=$CI_REPO_NAME";       echo "number=$CI_PIPELINE_NUMBER"
+            echo "sha=$CI_COMMIT_SHA";       echo "tag=$TAG"
+            echo "event=$CI_PIPELINE_EVENT"; echo "os=macos"; echo "transport=ssh"
+          } | HOME=/Users/kylin ssh -o BatchMode=yes kylinlab@192.168.3.158 \
+            "cat > '$SSH_DEST/_meta/macos.txt'"
+          echo "macOS bridge push completed over SSH fallback"
+          exit 0
+        fi
+        rmdir "$MP/.probe-$MP_KEY"
+        SHARE_KEY="$CI_REPO_OWNER-$CI_REPO_NAME/$CI_PIPELINE_NUMBER"
+        DEST="$MP/$SHARE_KEY/macos"
+        # Replace this run's macos level; never merge with a reused number.
+        rm -rf "$DEST"
+        # macOS rsync 2.6.9 has no --mkpath; create the multi-level parents.
+        mkdir -p "$DEST/dist" "$MP/$SHARE_KEY/_meta"
+        rsync -a --prune-empty-dirs build/dist/ "$DEST/dist/"
+        { echo "repo=$CI_REPO";            echo "owner=$CI_REPO_OWNER"
+          echo "name=$CI_REPO_NAME";       echo "number=$CI_PIPELINE_NUMBER"
+          echo "sha=$CI_COMMIT_SHA";       echo "tag=$TAG"
+          echo "event=$CI_PIPELINE_EVENT"; echo "os=macos"
+        } > "$MP/$SHARE_KEY/_meta/macos.txt"
+        diskutil unmount force "$MP" || true
+        rmdir "$MP" 2>/dev/null || true

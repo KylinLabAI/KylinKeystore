@@ -1,0 +1,44 @@
+# .woodpecker/release-verify.yaml
+#
+# KylinKeystore SDK — OFFICIAL RELEASE (vX.Y.Z, no -rc): CPU-light version gate.
+# One workflow per file; the filename IS the workflow name, so there is no root
+# `name:` key and no multi-document separator here.
+#
+# All four release files share the same manual-safe trigger contract: event
+# [tag, manual] plus an official-only evaluate gate. The in-script guard is the
+# second layer; the doubled variable spelling keeps the branch decision in the
+# shell instead of letting the pre-YAML substitution pass resolve it.
+labels: { platform: linux/amd64 }
+when:
+  event: [ tag, manual ]
+  # Plain expr-lang over bare pipeline variable names. A dollar-brace sequence
+  # in this expression (escaped or not) breaks the parser and yields 0 workflows.
+  evaluate: 'not ((RELEASE_TAG + CI_COMMIT_TAG) contains "-rc")'
+steps:
+  - name: verify-version
+    image: bash
+    environment:
+      PRODUCT: kylinkeystore
+      SCRIPT: scripts/build.py
+    commands:
+      - export TAG="${RELEASE_TAG:-${CI_COMMIT_TAG}}"
+      # Release track only: a pre-release belongs to the ci-* track.
+      - |
+        case "$${RELEASE_TAG}$${CI_COMMIT_TAG}" in
+          *-rc*) echo "pre-release $${RELEASE_TAG}: release-verify skipped (use the ci-* track)."; exit 0;;
+        esac
+      - |
+        set -euo pipefail
+        TAG_VERSION="$${TAG#v}"
+        # Read the workspace version from its own section. A first-match grep
+        # would be wrong for a virtual workspace: the version lives under
+        # [workspace.package], not at the top of the file.
+        REPO_VERSION="$(python3 -c "
+        import re
+        text = open('Cargo.toml', encoding='utf-8').read().split('[workspace.package]', 1)[1]
+        print(re.search(r'^version\s*=\s*\"([^\"]+)\"', text, re.M).group(1))
+        ")"
+        if [ "$TAG_VERSION" != "$REPO_VERSION" ]; then
+          echo "ERROR: tag $TAG_VERSION != Cargo.toml $REPO_VERSION"; exit 1
+        fi
+        echo "version gate passed: $TAG_VERSION"

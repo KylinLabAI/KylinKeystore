@@ -1,0 +1,89 @@
+# .woodpecker/release-windows.yaml
+#
+# KylinKeystore SDK — OFFICIAL RELEASE (vX.Y.Z, no -rc): the Windows BUILDER.
+# One workflow per file; release-hub.yaml waits for this file and release-macos.yaml.
+#
+# Windows owns windows-x64, android-arm64, ohos-arm64 (with the platform-bound
+# arkts wrapper) and linux-x64 built natively inside WSL2. No JVM wrapper is
+# built here: macOS owns Gradle. Simulator/emulator slices stay on the ci-*
+# track; the release track builds only publishable targets.
+#
+# Route A: KylinArtifacts only. Secrets are not needed on this builder; the
+# bridge is an anonymous LAN guest share.
+labels: { platform: windows/amd64 }
+depends_on: [ release-verify ]
+when:
+  event: [ tag, manual ]
+  # Plain expr-lang; no dollar-brace sequence may appear here. The in-script
+  # guard below is the second layer of the official-only track selection.
+  evaluate: 'not ((RELEASE_TAG + CI_COMMIT_TAG) contains "-rc")'
+steps:
+  - name: build-windows
+    image: cmd
+    environment:
+      PRODUCT: kylinkeystore
+      SCRIPT: scripts/build.py
+    commands:
+      - set "TAG=%RELEASE_TAG%"
+      - if "%TAG%"=="" set "TAG=%CI_COMMIT_TAG%"
+      # Pre-release guard. Bind the concatenation to one variable first:
+      # %A%%B%:str=% is a cmd syntax error, and an empty comparison operand is
+      # also invalid. The x sentinel keeps both sides non-empty.
+      - set "REL=x%RELEASE_TAG%%CI_COMMIT_TAG%"
+      - if not "%REL:-rc=%"=="%REL%" echo pre-release %RELEASE_TAG%%CI_COMMIT_TAG% - release-windows skipped, use the ci-* track
+      - if not "%REL:-rc=%"=="%REL%" exit /b 0
+      # Native Windows core slice.
+      - python %SCRIPT% build --platform windows-x64 --lang rust --version "%TAG%" --allow-cross --strict
+      - python %SCRIPT% package --platform windows-x64 --version "%TAG%" --allow-cross --strict
+      - python %SCRIPT% package --lang rust --platform windows-x64 --version "%TAG%" --allow-cross --strict
+      # WSL has no registry egress on this LAN. Fetch every non-host graph on
+      # the Windows host while it still has registry reach, so the offline
+      # linux-x64 build can resolve the whole Cargo.lock.
+      - cargo fetch --locked --target x86_64-apple-darwin --target x86_64-unknown-linux-gnu
+      # WSL payloads must not expand PATH or embed a nested double quote: the
+      # host PATH carries spaces/parentheses and cmd would close the outer
+      # quote early. Address tools by absolute path and keep the payload
+      # single-quoted where a literal is needed.
+      - wsl --cd "%CD%" bash -lc "rm -f ~/.cargo/config.toml ~/.cargo/config; cp -f /mnt/c/Users/kylin/.cargo/config.toml ~/.cargo/config.toml 2>/dev/null; cp -f /mnt/c/Users/kylin/.cargo/config ~/.cargo/config.toml 2>/dev/null; rm -rf ~/.cargo/registry; ln -sfn /mnt/c/Users/kylin/.cargo/registry ~/.cargo/registry; echo 'WSL cargo config synced from windows'; echo 'index dirs'; ls ~/.cargo/registry/index/ 2>/dev/null"
+      - wsl --cd "%CD%" bash -lc "export CARGO_NET_OFFLINE=true; python3 %SCRIPT% build --platform linux-x64 --lang rust --version %TAG% --allow-cross --strict"
+      - wsl --cd "%CD%" bash -lc "export CARGO_NET_OFFLINE=true; python3 %SCRIPT% package --platform linux-x64 --version %TAG% --allow-cross --strict"
+      - wsl --cd "%CD%" bash -lc "export CARGO_NET_OFFLINE=true; python3 %SCRIPT% package --lang rust --platform linux-x64 --version %TAG% --allow-cross --strict"
+      # Android and OHOS device cores. arkts is platform-bound to OHOS arm64
+      # and must be named in the same build call as rust.
+      - rustup target add aarch64-linux-android
+      - python %SCRIPT% build --platform android-arm64 --lang rust --version "%TAG%" --allow-cross --strict
+      - python %SCRIPT% package --platform android-arm64 --version "%TAG%" --allow-cross --strict
+      - python %SCRIPT% package --lang rust --platform android-arm64 --version "%TAG%" --allow-cross --strict
+      - rustup target add aarch64-unknown-linux-ohos
+      - python %SCRIPT% build --platform ohos-arm64 --lang rust,arkts --version "%TAG%" --allow-cross --strict
+      - python %SCRIPT% package --platform ohos-arm64 --version "%TAG%" --allow-cross --strict
+      - python %SCRIPT% package --lang rust --platform ohos-arm64 --version "%TAG%" --allow-cross --strict
+      - dir build\dist
+      # Bridge push. The UNC prefix is assembled at RUN time: a literal
+      # doubled-backslash prefix is rewritten before YAML parsing and reaches
+      # cmd drive-relative, so robocopy would "succeed" into the wrong place.
+      # robocopy 0-7 means success (1 = files copied); only >= 8 is fatal.
+      # Every tolerated line runs in a child cmd shell because the local
+      # backend appends an ERRORLEVEL guard after each command of this step.
+      - set "BS=\"
+      # repo-scoped run key: CI_PIPELINE_NUMBER is a per-repo counter.
+      - set "KEY=%CI_REPO_OWNER%-%CI_REPO_NAME%\%CI_PIPELINE_NUMBER%"
+      - set "ROOT=%BS%%BS%192.168.3.158%BS%artifacts%BS%%KEY%"
+      - set "SDIR=%ROOT%\windows"
+      - set "DEST=%SDIR%\dist"
+      - set "META=%ROOT%\_meta"
+      # Wipe this run's windows level first; the push replaces, never merges.
+      - cmd /c "if exist %SDIR% rmdir /s /q %SDIR% & exit /b 0"
+      - cmd /c "if not exist %DEST% mkdir %DEST% & exit /b 0"
+      - cmd /c "robocopy build\dist %DEST% /e /nfl /ndl & if errorlevel 8 exit /b 1 & exit /b 0"
+      # Provenance stamp the hub verifies before copying anything. Redirection
+      # comes first so cmd's echo adds no trailing space.
+      - cmd /c "if not exist %META% mkdir %META% & exit /b 0"
+      - '>  "%META%\windows.txt" echo repo=%CI_REPO%'
+      - '>> "%META%\windows.txt" echo owner=%CI_REPO_OWNER%'
+      - '>> "%META%\windows.txt" echo name=%CI_REPO_NAME%'
+      - '>> "%META%\windows.txt" echo number=%CI_PIPELINE_NUMBER%'
+      - '>> "%META%\windows.txt" echo sha=%CI_COMMIT_SHA%'
+      - '>> "%META%\windows.txt" echo tag=%TAG%'
+      - '>> "%META%\windows.txt" echo event=%CI_PIPELINE_EVENT%'
+      - '>> "%META%\windows.txt" echo os=windows'

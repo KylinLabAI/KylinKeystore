@@ -1,0 +1,124 @@
+# .woodpecker/release-hub.yaml
+#
+# KylinKeystore SDK — OFFICIAL RELEASE (vX.Y.Z, no -rc): Linux HUB.
+# One workflow per file; this file waits on release-macos and release-windows,
+# gathers their build/dist trees from the zero-credential LAN bridge, verifies
+# provenance and non-empty delivery, then publishes through the single in-repo
+# build.py endpoint.
+#
+# Route A only (KylinArtifacts). config.yaml declares sdk_package.channels: []
+# with waiver WVR-001, so there is deliberately NO GitHub <AppName>-SDK release
+# and NO Gitee release/mirror step here. The tokens below are for the central
+# store tooling and its private Gitee primary only.
+labels: { platform: linux/amd64 }
+depends_on: [ release-macos, release-windows ]
+when:
+  event: [ tag, manual ]
+  # Plain expr-lang; no dollar-brace sequence may appear here. The in-script
+  # guard below is the second layer of the official-only track selection.
+  evaluate: 'not ((RELEASE_TAG + CI_COMMIT_TAG) contains "-rc")'
+steps:
+  - name: publish-hub
+    image: bash
+    environment:
+      PRODUCT: kylinkeystore
+      SCRIPT: scripts/build.py
+      # Gitee is the fleet primary for KylinArtifacts tooling. Clone its
+      # default branch only: no branch option and no version pin here.
+      KYLIN_ARTIFACTS_REPO: https://gitee.com/KylinLab/KylinArtifacts.git
+      KYLINARTIFACTS_DIR: /tmp/kylinartifacts
+      GH_CI_PUBLIC_TOKEN:
+        from_secret: GH_CI_PUBLIC_TOKEN
+      GITEE_RELEASE_TOKEN:
+        from_secret: GITEE_RELEASE_TOKEN
+    commands:
+      - export TAG="${RELEASE_TAG:-${CI_COMMIT_TAG}}"
+      # Gitee git access via git env-config: clear the ambient proxy that
+      # breaks git's GnuTLS handshake and authenticate plain HTTPS URLs without
+      # writing a token to disk. The doubled spelling keeps the secret for the
+      # shell (secrets are not in the parse-time variable environment).
+      - export GIT_CONFIG_COUNT=3
+      - export GIT_CONFIG_KEY_0="http.proxy"
+      - export GIT_CONFIG_VALUE_0=""
+      - export GIT_CONFIG_KEY_1="https.proxy"
+      - export GIT_CONFIG_VALUE_1=""
+      - export GIT_CONFIG_KEY_2="url.https://oauth2:$${GITEE_RELEASE_TOKEN}@gitee.com/.insteadOf"
+      - export GIT_CONFIG_VALUE_2="https://gitee.com/"
+      - |
+        case "$${RELEASE_TAG}$${CI_COMMIT_TAG}" in
+          *-rc*) echo "pre-release $${RELEASE_TAG}: release-hub skipped (use the ci-* track)."; exit 0;;
+        esac
+      - set -e
+      # The hub runs on the Samba server host, so it reads the share's SERVER
+      # path directly (/home/kylinlab/woodpecker/artifacts), not a mount point.
+      # macOS may have used the SSH fallback tree when SMB was unwritable;
+      # select that tree only when the normal provenance stamp is absent.
+      - |
+        BRIDGE="/home/kylinlab/woodpecker/artifacts/$CI_REPO_OWNER-$CI_REPO_NAME/$CI_PIPELINE_NUMBER"
+        BRIDGE_SSH="/home/kylinlab/woodpecker/artifacts-ssh/$CI_REPO_OWNER-$CI_REPO_NAME/$CI_PIPELINE_NUMBER"
+        MACOS_META="$BRIDGE/_meta/macos.txt"
+        MACOS_DIST="$BRIDGE/macos/dist"
+        WINDOWS_META="$BRIDGE/_meta/windows.txt"
+        WINDOWS_DIST="$BRIDGE/windows/dist"
+        if [ ! -f "$MACOS_META" ] && [ -f "$BRIDGE_SSH/_meta/macos.txt" ]; then
+          MACOS_META="$BRIDGE_SSH/_meta/macos.txt"
+          MACOS_DIST="$BRIDGE_SSH/macos/dist"
+        fi
+        # PROVENANCE FIRST: a full, non-empty dist from another repo or stale
+        # run would pass a missing/EMPTY test, so require this run's stamp before
+        # copying anything. Windows echo writes CRLF; normalize before matching.
+        for d in macos windows; do
+          if [ "$d" = "macos" ]; then
+            meta="$MACOS_META"
+          else
+            meta="$WINDOWS_META"
+          fi
+          if [ ! -f "$meta" ]; then
+            echo "ERROR: missing $meta - the $d builder did not stamp this run"
+            exit 1
+          fi
+          norm="$(tr -d '\r' < "$meta")"
+          for kv in "repo=$CI_REPO" "owner=$CI_REPO_OWNER" "name=$CI_REPO_NAME" \
+                    "number=$CI_PIPELINE_NUMBER" "sha=$CI_COMMIT_SHA" \
+                    "tag=$TAG" "event=$CI_PIPELINE_EVENT" "os=$d"; do
+            if ! printf '%s\n' "$norm" | grep -qxF "$kv"; then
+              echo "ERROR: $meta does not belong to this run (expected '$kv'):"
+              sed 's/^/    /' "$meta"
+              exit 1
+            fi
+          done
+        done
+        # Fail loudly on a MISSING or EMPTY builder dist: builders create the
+        # destination directory before copying, so "transferred nothing" leaves
+        # an existing but empty directory that a -d test alone would wave through.
+        for d in macos windows; do
+          if [ "$d" = "macos" ]; then
+            src="$MACOS_DIST"
+          else
+            src="$WINDOWS_DIST"
+          fi
+          if [ ! -d "$src" ]; then
+            echo "ERROR: missing $src - the $d builder did not push"
+            exit 1
+          fi
+          if [ -z "$(ls -A "$src")" ]; then
+            echo "ERROR: EMPTY $src - the $d builder pushed nothing"
+            exit 1
+          fi
+        done
+      - mkdir -p build/dist
+      - cp -r "$MACOS_DIST/." build/dist/
+      - cp -r "$WINDOWS_DIST/." build/dist/
+      - ls -l build/dist/
+      # Shape gate: release track does not require CI slices; the ci-* track
+      # owns those rows. Fail closed before the only publish call.
+      - python3 scripts/audit_shape_coverage.py --shape ci/repo-shape.json --generated-dir .woodpecker --build-py scripts/build.py
+      # KylinArtifacts CLI lives inside the tooling checkout. /tmp survives
+      # between local-backend runs, so drop a stale checkout first.
+      - rm -rf "$KYLINARTIFACTS_DIR"
+      - git clone --depth 1 "$KYLIN_ARTIFACTS_REPO" "$KYLINARTIFACTS_DIR"
+      # kyart's transport reads GITHUB_TOKEN for the store mirror assets.
+      - export GITHUB_TOKEN="$GH_CI_PUBLIC_TOKEN"
+      # The only publishing endpoint. build.py derives release-type from the
+      # tag and reads the annotated tag note itself; the caller passes neither.
+      - python3 "$SCRIPT" publish --version "$TAG" --strict
