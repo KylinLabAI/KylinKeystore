@@ -45,6 +45,10 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+from module_contract import clean_environment, native_file, validate_contract
+
+validate_contract()
+
 PRODUCT = "kylinkeystore"
 # SDK architecture §7.1: a single asset above this limit must be split by
 # component. Enforced for EVERY staged archive in _sha256_sidecar().
@@ -443,9 +447,6 @@ LANG_TOOL_PROBES = {
     "kotlin": ("gradle", "gradlew", "kotlinc"),
 }
 
-ENVVAR = PRODUCT.upper().replace("-", "_") + "_LIB"
-
-
 def log(msg):
     print(msg, flush=True)
 
@@ -510,9 +511,10 @@ def run(cmd, cwd=None, check=True, env=None, display=None):
         fail("toolchain executable '%s' not found on PATH (ScriptContract §3.4); "
              "the first token of every command must be resolvable" % argv[0])
     argv[0] = exe
-    child_env = None
+    # Every child process starts from a clean module environment. Toolchain
+    # redirections still work because only module-location variables are removed.
+    child_env = clean_environment(os.environ)
     if env:
-        child_env = dict(os.environ)
         child_env.update({str(k): str(v) for k, v in env.items()})
     log("  $ " + " ".join(display if display is not None else argv))
     result = subprocess.run(argv, cwd=str(cwd) if cwd else None,
@@ -1082,14 +1084,33 @@ def _missing_core_dep(what, hint, strict):
     log("  skip: " + msg)
 
 
+def bundle_library(root, platform_slug, config, source=None):
+    """Stage one core slice into the app-owned bundle and return its path.
+
+    Unix uses `lib/`, Windows uses `bin/` so the platform loader can find the
+    library relative to the executable/package. This path is derived from the
+    single module contract; no environment variable participates.
+    """
+    library = Path(source) if source is not None else core_library(root, platform_slug, config)
+    if library is None:
+        fail("no core library for platform %s (module contract has no slice)" % platform_slug)
+    if not library.is_file() and not DRY_RUN:
+        fail("core library for %s not found at %s — run `build --lang rust --platform %s` first"
+             % (platform_slug, library, platform_slug))
+    folder = "bin" if platform_slug.startswith("windows-") else "lib"
+    destination = root / folder / native_file(platform_slug)
+    copy2(library, destination)
+    return destination
+
+
 def ensure_core_library(root, platform_slug, config, strict):
-    """Return the shared core library the wrapper suites load, building it when absent.
+    """Return the app-owned core library the wrapper suites load, building when absent.
 
     Every wrapper is glue over the ONE core (ScriptContract §0), so a wrapper test
     run without a core library is not a weaker test — it is a test of nothing. The
     requested config is tried first and the debug profile is built on demand, which
     keeps `build --config release` + `test` a two-command local loop without a
-    second full release build.
+    second full release build. The returned path is always the staged bundle copy.
     """
     if not toolchain_present("rust"):
         _missing_core_dep(
@@ -1099,13 +1120,13 @@ def ensure_core_library(root, platform_slug, config, strict):
         return None
     library = core_library(root, platform_slug, config)
     if library is not None and library.is_file():
-        return library
+        return bundle_library(root, platform_slug, config, library)
     log("  core library missing for %s (%s); building the debug profile for the test run"
         % (platform_slug, config))
     build_core(root, platform_slug, "debug")
     library = core_library(root, platform_slug, "debug")
     if library is not None and library.is_file():
-        return library
+        return bundle_library(root, platform_slug, "debug", library)
     msg = ("core library not produced for %s (looked under %s)"
            % (platform_slug, _cargo_target_dir(root)))
     if strict:
@@ -1353,6 +1374,9 @@ def stage_core_slice(root, platform_slug, config, version):
     if not static_only:
         copy2(library, staging / "lib" / shared_name)
     copy2(static, staging / "lib" / static_name)
+    # The same slice is available to local wrappers from the app-owned bundle,
+    # so dev/test runs never need a module-location environment variable.
+    bundle_library(root, platform_slug, config, library)
     if platform_slug == "ios-arm64":
         sim_libraries = [] if DRY_RUN else build_ios_simulator_libraries(root, config)
         stage_xcframework(staging, static, sim_libraries)
@@ -1491,13 +1515,10 @@ def _conformance(langs, root, platform_slug, config, strict):
     if not driven:
         return
     cmd = [sys.executable, str(REPO_ROOT / "test" / "runners" / "conformance.py"),
-           "--no-build"]
+           "--no-build", "--library", str(library)]
     for lang in driven:
         cmd += ["--lang", lang]
-    child_env = {
-        "KYLINKEYSTORE_LIB": str(library),
-        "CARGO_TARGET_DIR": str(_cargo_target_dir(root)),
-    }
+    child_env = {"CARGO_TARGET_DIR": str(_cargo_target_dir(root))}
     if "js-lite" in driven:
         # Its runner loads the wasm module instead of a native library; the
         # module is a build output under build/<p>/<c>/obj/, never in wrappers/.
@@ -1518,8 +1539,7 @@ def test_go(root, platform_slug, config, strict):
     library = ensure_core_library(root, platform_slug, config, strict)
     if library is None:
         return
-    run(["go", "test", "./..."], cwd=REPO_ROOT / "wrappers" / "go",
-        env={"KYLINKEYSTORE_LIB": str(library)})
+    run(["go", "test", "./..."], cwd=REPO_ROOT / "wrappers" / "go")
 
 
 def test_python(root, platform_slug, config, strict):
@@ -1530,8 +1550,7 @@ def test_python(root, platform_slug, config, strict):
     # __pycache__/ inside wrappers/python (AGENTS.md "Runtime & Temp Files").
     pycache = Path(tempfile.gettempdir()) / "kylinkeystore" / "pycache"
     run([sys.executable, "-m", "unittest", "discover", "-s", "wrappers/python", "-v"],
-        cwd=REPO_ROOT,
-        env={"KYLINKEYSTORE_LIB": str(library), "PYTHONPYCACHEPREFIX": str(pycache)})
+        cwd=REPO_ROOT, env={"PYTHONPYCACHEPREFIX": str(pycache)})
 
 
 def test_node(root, platform_slug, config, strict):
@@ -1539,11 +1558,10 @@ def test_node(root, platform_slug, config, strict):
     if library is None:
         return
     wrapper = REPO_ROOT / "wrappers" / "node"
-    env = {"KYLINKEYSTORE_LIB": str(library)}
     # node-gyp output stays in wrappers/node/build/ (ignored by the wrapper's own
     # .gitignore); `npm test` loads the addon through index.js.
-    run(["npm", "run", "build"], cwd=wrapper, env=env)
-    run(["npm", "test"], cwd=wrapper, env=env)
+    run(["npm", "run", "build"], cwd=wrapper)
+    run(["npm", "test"], cwd=wrapper)
 
 
 def test_js_lite(root, platform_slug, config, strict):
@@ -1558,8 +1576,7 @@ def test_js_lite(root, platform_slug, config, strict):
     if library is None:
         return
     module = build_wasm_core(root, config)
-    run(["npm", "run", "build"], cwd=REPO_ROOT / "wrappers" / "node",
-        env={"KYLINKEYSTORE_LIB": str(library)})
+    run(["npm", "run", "build"], cwd=REPO_ROOT / "wrappers" / "node")
     run(["npm", "test"], cwd=REPO_ROOT / "wrappers" / "js-lite",
         env={"KYLINKEYSTORE_WASM": str(module)})
 
@@ -1569,9 +1586,8 @@ def test_dart(root, platform_slug, config, strict):
     if library is None:
         return
     wrapper = REPO_ROOT / "wrappers" / "dart"
-    env = {"KYLINKEYSTORE_LIB": str(library)}
-    run(["dart", "pub", "get"], cwd=wrapper, env=env)
-    run(["dart", "test"], cwd=wrapper, env=env)
+    run(["dart", "pub", "get"], cwd=wrapper)
+    run(["dart", "test"], cwd=wrapper)
 
 
 def test_swift(root, platform_slug, config, strict):
@@ -1579,9 +1595,8 @@ def test_swift(root, platform_slug, config, strict):
     if library is None:
         return
     wrapper = REPO_ROOT / "wrappers" / "swift"
-    env = {"KYLINKEYSTORE_LIB": str(library)}
-    run(["swift", "build"], cwd=wrapper, env=env)
-    run(["swift", "test"], cwd=wrapper, env=env)
+    run(["swift", "build"], cwd=wrapper)
+    run(["swift", "test"], cwd=wrapper)
 
 
 def run_step(lang, phase, root, platform_slug, config, version="", strict=False):
@@ -1794,7 +1809,12 @@ def cmd_build(args):
     # Only a native row stages a core slice; on `--platform any` there is no library
     # to point at — the deliverable is the compiler-free wrapper package instead.
     if platform_slug != "any":
-        log("%s=%s" % (ENVVAR, root / "stage" / "core" / "lib"))
+        source = core_library(root, platform_slug, args.config)
+        if source is not None and source.is_file():
+            log("app-owned core bundle: %s" % bundle_library(root, platform_slug, args.config, source))
+        else:
+            log("no native core slice staged for %s; run `build --lang rust --platform %s` "
+                "before a wrapper test" % (platform_slug, platform_slug))
     else:
         log("no native core slice on --platform any (wrapper packages staged under %s); "
             "for a library to load directly, run a native `--platform` build" % (root / "stage"))

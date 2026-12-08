@@ -14,12 +14,12 @@ import Glibc
 // logic, no rules — the Rust core is the only layer that talks to the OS
 // keystore.
 //
-// Library resolution (first match wins):
-//  1. `KYLINKEYSTORE_LIB` — path to the shared library file
-//  2. `KYLINKEYSTORE_DIR` — directory containing the shared library
-//  3. `target/{release,debug}[/deps]/<lib>` walking up from the working
-//     directory (in-repo development)
-//  4. the bare library name, left to the OS loader search path
+// Library resolution uses only app-owned bundle paths relative to this source
+// file, the bundle executable and their ancestors:
+// `build/<platform>/<config>/{lib,bin}`, `lib/`, `bin/` and `stage/core/lib`.
+// An explicit call-site path passed to `setLibraryPath(_:)` is exclusive. No
+// module-location environment variable, bare name or global system-library
+// search path is consulted.
 //
 // Secret values are returned as a redacted `Secret` whose `expose()` is the
 // only reader; `description` / `debugDescription` render `****`.
@@ -166,39 +166,97 @@ private func isFile(_ path: String) -> Bool {
     return !isDirectory.boolValue
 }
 
-private func resolveLibraryPath() -> String {
-    let environment = ProcessInfo.processInfo.environment
-    if let explicit = environment["KYLINKEYSTORE_LIB"], !explicit.isEmpty {
-        return explicit
+private var explicitLibraryPath: String?
+
+/// Set an exclusive call-site path. A wrong path never falls back.
+public func setLibraryPath(_ path: String) {
+    stateLock.lock()
+    defer { stateLock.unlock() }
+    explicitLibraryPath = path
+    loadedApi = nil
+    openFailure = nil
+}
+
+private func bundleRoots() -> [URL] {
+    var roots: [URL] = []
+    func addAncestors(_ start: URL) {
+        var current = start
+        for _ in 0..<8 {
+            if !roots.contains(current) { roots.append(current) }
+            let parent = current.deletingLastPathComponent()
+            if parent.path == current.path { break }
+            current = parent
+        }
     }
+    addAncestors(URL(fileURLWithPath: #filePath).deletingLastPathComponent())
+    if let executable = Bundle.main.executableURL {
+        addAncestors(executable.deletingLastPathComponent())
+    }
+    return roots
+}
+
+private func resolveLibraryPath() throws -> String {
+    #if os(iOS)
+    return "static-link"
+    #elseif os(Windows)
+    return "unsupported-windows"
+    #else
     let name = libraryFileName()
-    if let directory = environment["KYLINKEYSTORE_DIR"], !directory.isEmpty {
-        return URL(fileURLWithPath: directory).appendingPathComponent(name).path
+    if let explicit = explicitLibraryPath, !explicit.isEmpty {
+        let candidate = URL(fileURLWithPath: explicit).standardizedFileURL.path
+        if !isFile(candidate) {
+            throw KylinKeystoreError(
+                code: KylinKeystoreCode.backendUnavailable, op: "load",
+                detail: "native module kylinkeystore-core (\(name)) not found at explicit path "
+                    + candidate + "; no fallback is attempted")
+        }
+        return candidate
     }
-    var current = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-    for _ in 0..<8 {
-        for profile in ["release", "debug"] {
-            for sub in ["", "deps"] {
-                var directory = current
-                    .appendingPathComponent("target")
-                    .appendingPathComponent(profile)
-                if !sub.isEmpty { directory = directory.appendingPathComponent(sub) }
-                let candidate = directory.appendingPathComponent(name).path
-                if isFile(candidate) { return candidate }
+    var searched: [String] = []
+    for root in bundleRoots() {
+        let build = root.appendingPathComponent("build")
+        if let platforms = try? FileManager.default.contentsOfDirectory(atPath: build.path) {
+            for platform in platforms {
+                let platformURL = build.appendingPathComponent(platform)
+                var isDirectory: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: platformURL.path,
+                                                     isDirectory: &isDirectory),
+                      isDirectory.boolValue else { continue }
+                if let configs = try? FileManager.default.contentsOfDirectory(atPath: platformURL.path) {
+                    for config in configs {
+                        let configURL = platformURL.appendingPathComponent(config)
+                        var configIsDirectory: ObjCBool = false
+                        guard FileManager.default.fileExists(atPath: configURL.path,
+                                                             isDirectory: &configIsDirectory),
+                              configIsDirectory.boolValue else { continue }
+                        for sub in ["lib", "bin"] {
+                            searched.append(configURL.appendingPathComponent(sub)
+                                .appendingPathComponent(name).path)
+                        }
+                    }
+                }
             }
         }
-        let parent = current.deletingLastPathComponent()
-        if parent.path == current.path { break }
-        current = parent
+        for sub in ["lib", "bin", "stage/core/lib"] {
+            searched.append(root.appendingPathComponent(sub).appendingPathComponent(name).path)
+        }
     }
-    return name // bare name — left to the OS loader search path
+    for candidate in Array(Set(searched)) {
+        if isFile(candidate) { return candidate }
+    }
+    throw KylinKeystoreError(
+        code: KylinKeystoreCode.backendUnavailable, op: "load",
+        detail: "native module kylinkeystore-core (\(name)) is missing from the app-owned bundle. "
+            + "Stage it with 'swift build' through scripts/build.py or pass an explicit path to "
+            + "setLibraryPath; no environment or global system-library fallback is attempted. "
+            + "Searched: \(Array(Set(searched)).joined(separator: ", "))")
+    #endif
 }
 
 private func platformLoad(_ path: String) -> (handle: LibraryHandle?, error: String?) {
     #if os(Windows)
     return (nil, "load \(path): the Swift wrapper does not support Windows yet — "
-            + "set KYLINKEYSTORE_LIB and use another binding, or contribute a "
-            + "reviewed WinSDK loader")
+            + "use another binding, or contribute a reviewed WinSDK loader")
     #elseif os(iOS)
     // The iOS slice is a static library linked into the app. The sentinel handle
     // selects the direct-symbol path in `platformSymbol`.
@@ -273,7 +331,13 @@ private func load() throws -> Api {
         throw KylinKeystoreError(
             code: KylinKeystoreCode.backendUnavailable, op: "load", detail: failure)
     }
-    let path = resolveLibraryPath()
+    let path: String
+    do {
+        path = try resolveLibraryPath()
+    } catch let error as KylinKeystoreError {
+        openFailure = error.detail
+        throw error
+    }
     let (handle, failure) = platformLoad(path)
     guard let loaded = handle else {
         // Fail closed for the whole process; every later call reports the

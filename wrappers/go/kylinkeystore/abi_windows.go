@@ -19,7 +19,10 @@ type winABI struct {
 }
 
 func loadABI() (abi, error) {
-	path := libraryPath()
+	path, err := libraryPath()
+	if err != nil {
+		return nil, err
+	}
 	dll := syscall.NewLazyDLL(path)
 	if err := dll.Load(); err != nil {
 		return nil, fmt.Errorf("load %s: %w", path, err)

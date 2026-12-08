@@ -273,7 +273,7 @@ function main(argv = process.argv.slice(2)) {
   const op = args[0];
 
   // Preflight 1: the host adapter (native addon + core library) must load.
-  // Checked before the WASM module so a wrong KYLINKEYSTORE_LIB maps to exit 2.
+  // Checked before the WASM module so a missing core library maps to exit 2.
   try {
     native.backendName();
   } catch (error) {

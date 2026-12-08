@@ -5,13 +5,15 @@ declared in ``core/include/kylinkeystore.h``, and copies the caller-owned
 output buffer into a Python string. No storage logic, no rules, no computation
 — the Rust core is the only layer that talks to the OS keystore.
 
-Library resolution (first match wins):
+Library resolution:
 
-1. ``KYLINKEYSTORE_LIB`` — path to the shared library file.
-2. ``KYLINKEYSTORE_DIR`` — directory containing the shared library.
-3. ``target/{release,debug}[/deps]/<lib>`` found by walking up from this
-   package directory (in-repo development).
-4. The bare library name, left to the OS loader search path.
+1. An explicit call-site path passed to :func:`set_library_path` (exclusive).
+2. App-owned bundle paths relative to this package, the executable and their
+   ancestors: ``build/<platform>/<config>/{lib,bin}``, ``lib/``, ``bin/`` and
+   ``stage/core/lib``.
+
+No module-location environment variable, bare library name or global system
+search path is consulted. A missing module fails closed with the searched paths.
 
 Secret values are returned as a redacted :class:`Secret` whose ``expose`` is
 the only reader; ``str`` / ``repr`` always render ``****``.
@@ -20,12 +22,14 @@ the only reader; ``str`` / ``repr`` always render ``****``.
 from __future__ import annotations
 
 import ctypes
-import os
 import platform
+import sys
+from pathlib import Path
 
 __all__ = [
     "KylinKeystoreError",
     "Secret",
+    "set_library_path",
     "backend_name",
     "delete",
     "exists",
@@ -117,6 +121,17 @@ class Secret:
         return "Secret(****)"
 
 
+_EXPLICIT_LIBRARY: str | None = None
+
+
+def set_library_path(path: str | Path) -> None:
+    """Set an exclusive call-site path. A wrong path never falls back."""
+    global _EXPLICIT_LIBRARY, _LIB, _LOAD_ERROR
+    _EXPLICIT_LIBRARY = str(path)
+    _LIB = None
+    _LOAD_ERROR = None
+
+
 def _library_name() -> str:
     system = platform.system().lower()
     if system == "windows":
@@ -126,28 +141,68 @@ def _library_name() -> str:
     return "libkylinkeystore.so"
 
 
-def _resolve_path() -> str:
-    explicit = os.environ.get("KYLINKEYSTORE_LIB")
-    if explicit:
-        return explicit
+def _bundle_roots() -> list[Path]:
+    anchors = [Path(__file__).resolve().parent]
+    try:
+        anchors.append(Path(sys.executable).resolve().parent)
+    except OSError:
+        pass
+    roots: list[Path] = []
+    for anchor in anchors:
+        current = anchor
+        for _ in range(8):
+            if current not in roots:
+                roots.append(current)
+            parent = current.parent
+            if parent == current:
+                break
+            current = parent
+    return roots
+
+
+def _candidate_paths() -> list[Path]:
     name = _library_name()
-    directory = os.environ.get("KYLINKEYSTORE_DIR")
-    if directory:
-        return os.path.join(directory, name)
-    here = os.path.dirname(os.path.abspath(__file__))
-    current = here
-    for _ in range(8):
-        for profile in ("release", "debug"):
-            for sub in ("", "deps"):
-                candidate = os.path.join(
-                    current, "target", profile, sub, name)
-                if os.path.isfile(candidate):
-                    return candidate
-        parent = os.path.dirname(current)
-        if parent == current:
-            break
-        current = parent
-    return name
+    candidates: list[Path] = []
+    for root in _bundle_roots():
+        build = root / "build"
+        if build.is_dir():
+            for platform_dir in sorted(build.iterdir()):
+                if not platform_dir.is_dir():
+                    continue
+                for config_dir in sorted(platform_dir.iterdir()):
+                    if not config_dir.is_dir():
+                        continue
+                    for sub in ("lib", "bin"):
+                        candidates.append(config_dir / sub / name)
+        for sub in ("lib", "bin", "stage/core/lib"):
+            candidates.append(root / sub / name)
+    unique: list[Path] = []
+    for candidate in candidates:
+        if candidate not in unique:
+            unique.append(candidate)
+    return unique
+
+
+def _resolve_path() -> str:
+    name = _library_name()
+    if _EXPLICIT_LIBRARY is not None:
+        candidate = Path(_EXPLICIT_LIBRARY).resolve()
+        if not candidate.is_file():
+            raise KylinKeystoreError(
+                BACKEND_UNAVAILABLE, "load",
+                f"native module kylinkeystore-core ({name}) not found at explicit "
+                f"path {candidate}; no fallback is attempted")
+        return str(candidate)
+    searched = _candidate_paths()
+    for candidate in searched:
+        if candidate.is_file():
+            return str(candidate.resolve())
+    raise KylinKeystoreError(
+        BACKEND_UNAVAILABLE, "load",
+        "native module kylinkeystore-core (%s) is missing from the app-owned bundle. "
+        "Stage it with 'python scripts/build.py build' or pass an explicit path to "
+        "set_library_path; no environment or global system-library fallback is "
+        "attempted. Searched: %s" % (name, ", ".join(str(p) for p in searched)))
 
 
 def _load() -> ctypes.CDLL:
@@ -160,8 +215,9 @@ def _load() -> ctypes.CDLL:
     if _LIB is not None:
         return _LIB
     if _LOAD_ERROR is None:
-        path = _resolve_path()
+        path = ""
         try:
+            path = _resolve_path()
             lib = ctypes.CDLL(path)
             lib.kylinkeystore_set.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
             lib.kylinkeystore_set.restype = ctypes.c_int
@@ -188,7 +244,9 @@ def _load() -> ctypes.CDLL:
             lib.kylinkeystore_last_error.restype = ctypes.c_int
             _LIB = lib
         except OSError as exc:
-            _LOAD_ERROR = f"load {_resolve_path()}: {exc}"
+            _LOAD_ERROR = f"load {path}: {exc}"
+        except KylinKeystoreError as exc:
+            _LOAD_ERROR = exc.detail
     if _LIB is None:
         raise KylinKeystoreError(
             BACKEND_UNAVAILABLE, "load", _LOAD_ERROR or "")

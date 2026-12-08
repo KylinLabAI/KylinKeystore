@@ -16,12 +16,12 @@ import java.nio.charset.StandardCharsets
  * a Kotlin value. No storage logic, no rules — the Rust core is the only layer
  * that talks to the OS keystore.
  *
- * Library resolution (first match wins):
- *  1. `KYLINKEYSTORE_LIB` — path to the shared library file
- *  2. `KYLINKEYSTORE_DIR` — directory containing the shared library
- *  3. `target/{release,debug}[/deps]/<lib>` walking up from the working
- *     directory (in-repo development)
- *  4. the bare library name, left to JNA's loader search path
+ * Library resolution uses only app-owned bundle paths relative to the wrapper
+ * code source, the executable and their ancestors:
+ * `build/<platform>/<config>/{lib,bin}`, `lib/`, `bin/` and `stage/core/lib`.
+ * An explicit call-site path passed to `setLibraryPath` is exclusive. No
+ * module-location environment variable, bare name or global system-library
+ * search path is consulted.
  *
  * Secret values are returned as a redacted [Secret] whose [Secret.expose] is
  * the only reader; `toString()` renders `****`.
@@ -111,6 +111,16 @@ internal interface Lib : Library {
 private val lock = Object()
 private var lib: Lib? = null
 private var loadError: String? = null
+private var explicitLibraryPath: String? = null
+
+/** Set an exclusive call-site path; a wrong path never falls back. */
+fun setLibraryPath(path: String) {
+    synchronized(lock) {
+        explicitLibraryPath = path
+        lib = null
+        loadError = null
+    }
+}
 
 private fun libraryFileName(): String = when {
     System.getProperty("os.name", "").lowercase().contains("win") -> "kylinkeystore.dll"
@@ -119,31 +129,65 @@ private fun libraryFileName(): String = when {
     else -> "libkylinkeystore.so"
 }
 
-// The in-repo `target/` walk-up: target/{release,debug}[/deps]/<lib>.
-private fun walkUpTarget(start: String): File? {
-    var current = File(start).absoluteFile
+private fun addAncestors(start: File, roots: MutableList<File>) {
+    var current = start.absoluteFile
     repeat(8) {
-        for (profile in listOf("release", "debug")) {
-            for (sub in listOf("", "deps")) {
-                var dir = File(File(current, "target"), profile)
-                if (sub.isNotEmpty()) dir = File(dir, sub)
-                val candidate = File(dir, libraryFileName())
-                if (candidate.isFile) return candidate
+        if (current !in roots) roots.add(current)
+        current = current.parentFile ?: return
+    }
+}
+
+private fun bundleRoots(): List<File> {
+    val roots = mutableListOf<File>()
+    try {
+        val codeSource = File(KylinKeystoreException::class.java.protectionDomain.codeSource.location.toURI())
+        addAncestors(if (codeSource.isFile) codeSource.parentFile ?: codeSource else codeSource, roots)
+    } catch (_: Exception) {
+        // The working directory below remains an app-owned anchor.
+    }
+    addAncestors(File(System.getProperty("user.dir", ".")), roots)
+    return roots
+}
+
+private fun bundleCandidates(name: String): List<File> {
+    val candidates = mutableListOf<File>()
+    for (root in bundleRoots()) {
+        val build = File(root, "build")
+        for (platform in build.listFiles()?.filter { it.isDirectory }.orEmpty()) {
+            for (config in platform.listFiles()?.filter { it.isDirectory }.orEmpty()) {
+                candidates.add(File(File(config, "lib"), name))
+                candidates.add(File(File(config, "bin"), name))
             }
         }
-        current = current.parentFile ?: return null
+        candidates.add(File(File(root, "lib"), name))
+        candidates.add(File(File(root, "bin"), name))
+        candidates.add(File(File(File(File(root, "stage"), "core"), "lib"), name))
     }
-    return null
+    return candidates
 }
 
 private fun resolvePath(): String {
-    System.getenv("KYLINKEYSTORE_LIB")?.takeIf { it.isNotEmpty() }?.let { return it }
     val name = libraryFileName()
-    System.getenv("KYLINKEYSTORE_DIR")?.takeIf { it.isNotEmpty() }?.let {
-        return File(it, name).path
+    explicitLibraryPath?.takeIf { it.isNotEmpty() }?.let { explicit ->
+        val path = File(explicit).absoluteFile
+        if (!path.isFile) {
+            throw KylinKeystoreException(
+                CODE_BACKEND_UNAVAILABLE, "load",
+                "native module kylinkeystore-core ($name) not found at explicit path $path; " +
+                    "no fallback is attempted")
+        }
+        return path.path
     }
-    walkUpTarget(System.getProperty("user.dir", "."))?.let { return it.path }
-    return name // bare name — left to JNA's loader search path
+    val searched = bundleCandidates(name)
+    for (candidate in searched) {
+        if (candidate.isFile) return candidate.path
+    }
+    throw KylinKeystoreException(
+        CODE_BACKEND_UNAVAILABLE, "load",
+        "native module kylinkeystore-core ($name) is missing from the app-owned bundle. " +
+            "Stage it with 'python scripts/build.py build' or pass an explicit path to " +
+            "setLibraryPath; no environment or global system-library fallback is attempted. " +
+            "Searched: $searched")
 }
 
 private fun require(): Lib {
@@ -152,8 +196,8 @@ private fun require(): Lib {
         if (loadError == null) {
             val path = resolvePath()
             try {
-                // An absolute path loads exactly that file; a bare name falls
-                // through to JNA's loader search path.
+                // Only an absolute app-owned path reaches this call; no JNA
+                // search path or system-library fallback is permitted.
                 lib = Native.load(path, Lib::class.java)
             } catch (failure: Throwable) { // UnsatisfiedLinkError et al.
                 loadError = "load $path: ${failure.message}"

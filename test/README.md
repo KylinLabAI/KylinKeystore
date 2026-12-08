@@ -105,11 +105,11 @@ python test/runners/conformance.py --lang rust --no-build
 python test/runners/conformance.py --lang python
 ```
 
-The orchestrator resolves the core library in this order: `KYLINKEYSTORE_LIB`,
-then `build/<platform>/<config>/obj/cargo/<triple>/{release,debug}/<lib>` inside
-the repo (the layout `scripts/build.py` produces; legacy `target/` walk-ups stay
-as a harmless fallback). It exports the resolved absolute path as
-`KYLINKEYSTORE_LIB` for every runner.
+The orchestrator accepts an explicit `--library <path>` (used by CI for the
+packaged slice), stages it into the app-owned bundle at
+`build/<platform>/<config>/{lib,bin}`, and launches every runner with a clean
+module environment. Without `--library` it resolves the core from that bundle
+only; legacy `target/` walk-ups and bare-name loader search are not used.
 
 ## Cross-language E2E harness (plan §4)
 
@@ -118,7 +118,7 @@ requested language and drives the plan's case list:
 
 | Case | What it proves | Evidence source |
 |------|----------------|-----------------|
-| E2E-01 | the packaged slice loads; a deliberately wrong `KYLINKEYSTORE_LIB` fails closed | runner start + `backend`, Python wrong-path probe |
+| E2E-01 | the packaged slice loads; an explicit missing-library path fails closed | runner start + `backend`, Python `set_library_path` probe |
 | E2E-02 | every wrapper reports the same backend id | shared `backend_name` fixture |
 | E2E-03…E2E-10 | round trip, overwrite, missing, delete-missing, empty, unicode, long | shared fixture, one run per language |
 | E2E-07 | `exists` is true/false for present/absent entries | direct exists probe |

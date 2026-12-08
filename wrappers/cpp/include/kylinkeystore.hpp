@@ -7,23 +7,24 @@
  * point is resolved through GetProcAddress / dlsym, so linking this header
  * adds no link-time dependency on the shared library.
  *
- * Library resolution (first match wins):
- *   1. KYLINKEYSTORE_LIB  — path to the shared library file
- *   2. KYLINKEYSTORE_DIR  — directory containing the shared library
- *   3. target/{release,debug}[/deps]/<lib> found by walking up from the
- *      current directory (in-repo development)
- *   4. the bare library name, left to the OS loader search path
+ * Library resolution uses only app-owned bundle paths relative to this header,
+ * the current directory and their ancestors: `build/<platform>/<config>/{lib,bin}`,
+ * `lib/`, `bin/` and `stage/core/lib`. An explicit call-site path passed to
+ * `set_library_path` is exclusive. No module-location environment variable,
+ * bare name or global system-library search path is consulted.
  *
  * Secret values live in kylinkeystore::Secret, whose expose() is the only
  * reader; there is no implicit conversion and no operator<< for it.
  */
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
-#include <optional>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -148,50 +149,93 @@ inline std::string library_name() {
 #endif
 }
 
-// In-repo `target/` walk-up: target/{release,debug}[/deps]/<lib>.
-inline std::optional<std::filesystem::path> walk_up_target(
-    const std::string &start) {
-  namespace fs = std::filesystem;
-  std::error_code ec;
-  fs::path current = fs::absolute(start, ec);
-  if (ec) return std::nullopt;
-  for (int depth = 0; depth < 8; ++depth) {
-    for (const char *profile : {"release", "debug"}) {
-      for (const char *sub : {"", "deps"}) {
-        fs::path candidate = current / "target" / profile;
-        if (*sub) candidate /= sub;  // empty sub adds no directory level
-        candidate /= library_name();
-        if (fs::exists(candidate, ec)) return candidate;
-      }
-    }
-    fs::path parent = current.parent_path();
-    if (parent == current) break;
-    current = std::move(parent);
-  }
-  return std::nullopt;
+inline std::filesystem::path explicit_library_path;
+inline std::string resolve_error;
+
+inline void reset_library_cache(const std::filesystem::path &path);
+
+/// Set an exclusive call-site path. A wrong path never falls back.
+inline void set_library_path(const std::string &path) {
+  reset_library_cache(path);
 }
 
-// The resolved library path stays a filesystem::path end to end: on Windows
-// that is the native wide string, so a non-ASCII checkout path survives the
-// walk-up and reaches LoadLibraryW without a lossy narrow round-trip (env
-// vars come from getenv, i.e. the ANSI codepage — the same narrow encoding
-// fs::path(const char*) decodes, so both sources convert identically).
+inline std::vector<std::filesystem::path> bundle_roots() {
+  namespace fs = std::filesystem;
+  std::vector<fs::path> roots;
+  auto add_ancestors = [&](const fs::path &start) {
+    std::error_code ec;
+    fs::path current = fs::absolute(start, ec);
+    if (ec) return;
+    for (int depth = 0; depth < 8; ++depth) {
+      if (std::find(roots.begin(), roots.end(), current) == roots.end()) {
+        roots.push_back(current);
+      }
+      fs::path parent = current.parent_path();
+      if (parent == current || parent.empty()) break;
+      current = std::move(parent);
+    }
+  };
+  add_ancestors(fs::path(__FILE__).parent_path());
+  add_ancestors(fs::path("."));
+  return roots;
+}
+
+inline std::vector<std::filesystem::path> bundle_candidates(
+    const std::string &name) {
+  namespace fs = std::filesystem;
+  std::vector<fs::path> candidates;
+  for (const fs::path &root : bundle_roots()) {
+    fs::path build = root / "build";
+    std::error_code ec;
+    if (fs::is_directory(build, ec)) {
+      for (const auto &platform : fs::directory_iterator(build, ec)) {
+        if (!platform.is_directory()) continue;
+        std::error_code config_ec;
+        for (const auto &config : fs::directory_iterator(platform.path(), config_ec)) {
+          if (!config.is_directory()) continue;
+          candidates.push_back(config.path() / "lib" / name);
+          candidates.push_back(config.path() / "bin" / name);
+        }
+      }
+    }
+    candidates.push_back(root / "lib" / name);
+    candidates.push_back(root / "bin" / name);
+    candidates.push_back(root / "stage" / "core" / "lib" / name);
+  }
+  return candidates;
+}
+
+// The resolved path stays a filesystem::path end to end: on Windows that is
+// the native wide string, so a non-ASCII checkout path reaches LoadLibraryW
+// without a lossy narrow round-trip.
 inline std::filesystem::path resolve_path() {
-#if defined(_MSC_VER)
-#pragma warning(push)
-#pragma warning(disable : 4996)  // getenv: the POSIX name is fine here
-#endif
-  if (const char *explicit_path = std::getenv("KYLINKEYSTORE_LIB")) {
-    if (*explicit_path) return std::filesystem::path(explicit_path);
+  namespace fs = std::filesystem;
+  resolve_error.clear();
+  const std::string name = library_name();
+  if (!explicit_library_path.empty()) {
+    std::error_code ec;
+    if (fs::is_regular_file(explicit_library_path, ec)) {
+      return explicit_library_path;
+    }
+    resolve_error = "native module kylinkeystore-core (" + name +
+                    ") not found at explicit path " + explicit_library_path.string() +
+                    "; no fallback is attempted";
+    return {};
   }
-  if (const char *dir = std::getenv("KYLINKEYSTORE_DIR")) {
-    if (*dir) return std::filesystem::path(dir) / library_name();
+  for (const fs::path &candidate : bundle_candidates(name)) {
+    std::error_code ec;
+    if (fs::is_regular_file(candidate, ec)) return candidate;
   }
-#if defined(_MSC_VER)
-#pragma warning(pop)
-#endif
-  if (auto found = walk_up_target(std::string("."))) return *found;
-  return library_name();  // bare name — left to the OS loader search path
+  std::string searched;
+  for (const fs::path &candidate : bundle_candidates(name)) {
+    if (!searched.empty()) searched += ", ";
+    searched += candidate.string();
+  }
+  resolve_error = "native module kylinkeystore-core (" + name +
+                  ") is missing from the app-owned bundle. Stage it with a build "
+                  "or pass an explicit path to set_library_path; no environment "
+                  "or global system-library fallback is attempted. Searched: " + searched;
+  return {};
 }
 
 // Wipe a buffer that held (or may have held) value bytes. Not elided.
@@ -267,53 +311,76 @@ struct Library {
 };
 
 // Loaded on first use; a failure is reported by every API call as
-// backend_unavailable rather than at static-init time.
-inline Library &library() {
-  static Library lib = [] {
-    Library out;
-    const std::filesystem::path path = resolve_path();
-#if defined(_WIN32)
-    // Native wide string end to end — non-ASCII checkout paths load fine
-    // (matches the Node addon's UTF-8 -> LoadLibraryW handling).
-    out.handle = LoadLibraryW(path.c_str());
-    if (!out.handle) return out;
-    auto symbol = [&](const char *name) {
-      return reinterpret_cast<void *>(GetProcAddress(out.handle, name));
-    };
-#else
-    out.handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
-    if (!out.handle) return out;
-    auto symbol = [&](const char *name) { return dlsym(out.handle, name); };
-#endif
-    out.set = reinterpret_cast<SetFn>(symbol("kylinkeystore_set"));
-    out.get = reinterpret_cast<GetFn>(symbol("kylinkeystore_get"));
-    out.del = reinterpret_cast<DeleteFn>(symbol("kylinkeystore_delete"));
-    out.exists = reinterpret_cast<ExistsFn>(symbol("kylinkeystore_exists"));
-    out.backend_name =
-        reinterpret_cast<BackendNameFn>(symbol("kylinkeystore_backend_name"));
-    out.last_error =
-        reinterpret_cast<LastErrorFn>(symbol("kylinkeystore_last_error"));
-    if (!out.set || !out.get || !out.del || !out.exists || !out.backend_name ||
-        !out.last_error) {
-      out.unload();
-      return out;
-    }
-    return out;
-  }();
-  return lib;
+// backend_unavailable rather than at static-init time. The shared cache keeps
+// an explicit call-site path effective after a failure and lets a reset drop
+// the cache without invalidating a library another thread is still using.
+inline std::mutex library_mutex;
+inline std::shared_ptr<Library> cached_library;
+
+inline void reset_library_cache(const std::filesystem::path &path) {
+  std::lock_guard<std::mutex> guard(library_mutex);
+  explicit_library_path = path;
+  cached_library.reset();
+  resolve_error.clear();
 }
 
-inline const Library &require() {
-  Library &lib = library();
-  if (!lib.loaded()) {
-    const std::string path = resolve_path().string();  // display form only
-    throw Error(code_backend_unavailable(), "load", "load " + path +
+inline std::shared_ptr<Library> library(std::string *load_error = nullptr) {
+  std::lock_guard<std::mutex> guard(library_mutex);
+  if (!cached_library) {
+    Library out;
+    const std::filesystem::path path = resolve_path();
+    if (!path.empty()) {
+      const std::string failure = "load " + path.string() +
 #if defined(_WIN32)
-                                                    ": LoadLibraryW failed"
+          ": LoadLibraryW failed";
 #else
-                                                    ": dlopen failed"
+          ": dlopen failed";
 #endif
-    );
+#if defined(_WIN32)
+      // Native wide string end to end — non-ASCII checkout paths load fine
+      // (matches the Node addon's UTF-8 -> LoadLibraryW handling).
+      out.handle = LoadLibraryW(path.c_str());
+      if (out.handle) {
+        auto symbol = [&](const char *name) {
+          return reinterpret_cast<void *>(GetProcAddress(out.handle, name));
+        };
+#else
+      out.handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+      if (out.handle) {
+        auto symbol = [&](const char *name) { return dlsym(out.handle, name); };
+#endif
+        out.set = reinterpret_cast<SetFn>(symbol("kylinkeystore_set"));
+        out.get = reinterpret_cast<GetFn>(symbol("kylinkeystore_get"));
+        out.del = reinterpret_cast<DeleteFn>(symbol("kylinkeystore_delete"));
+        out.exists = reinterpret_cast<ExistsFn>(symbol("kylinkeystore_exists"));
+        out.backend_name =
+            reinterpret_cast<BackendNameFn>(symbol("kylinkeystore_backend_name"));
+        out.last_error =
+            reinterpret_cast<LastErrorFn>(symbol("kylinkeystore_last_error"));
+        if (!out.set || !out.get || !out.del || !out.exists || !out.backend_name ||
+            !out.last_error) {
+          out.unload();
+          resolve_error = failure;
+        }
+      } else {
+        resolve_error = failure;
+      }
+    }
+    cached_library = std::shared_ptr<Library>(
+        new Library(std::move(out)), [](Library *entry) {
+          entry->unload();
+          delete entry;
+        });
+  }
+  if (load_error) *load_error = resolve_error;
+  return cached_library;
+}
+
+inline std::shared_ptr<Library> require() {
+  std::string error;
+  std::shared_ptr<Library> lib = library(&error);
+  if (!lib->loaded()) {
+    throw Error(code_backend_unavailable(), "load", error);
   }
   return lib;
 }
@@ -337,9 +404,9 @@ inline Error make_error(const Library &lib, const char *op, int code) {
 inline void set(const std::string &name, const std::string &value) {
   detail::guard(name, "set");
   detail::guard(value, "set");
-  const detail::Library &lib = detail::require();
-  int code = lib.set(name.c_str(), value.c_str());
-  if (code != KYLINKEYSTORE_OK) throw detail::make_error(lib, "set", code);
+  auto lib = detail::require();
+  int code = lib->set(name.c_str(), value.c_str());
+  if (code != KYLINKEYSTORE_OK) throw detail::make_error(*lib, "set", code);
 }
 
 /*
@@ -348,12 +415,12 @@ inline void set(const std::string &name, const std::string &value) {
  */
 inline Secret get(const std::string &name) {
   detail::guard(name, "get");
-  const detail::Library &lib = detail::require();
+  auto lib = detail::require();
   std::size_t cap = detail::kInitialBuffer;
   std::vector<char> buffer(cap);
   while (true) {
     std::size_t out_len = 0;
-    int code = lib.get(name.c_str(), buffer.data(), buffer.size(), &out_len);
+    int code = lib->get(name.c_str(), buffer.data(), buffer.size(), &out_len);
     if (code == KYLINKEYSTORE_OK) {
       std::string value(buffer.data(), out_len);
       detail::wipe(buffer.data(), buffer.size());
@@ -362,7 +429,7 @@ inline Secret get(const std::string &name) {
     if (code != KYLINKEYSTORE_ERR_BUFFER_TOO_SMALL ||
         buffer.size() >= detail::kMaxBytes) {
       detail::wipe(buffer.data(), buffer.size());
-      throw detail::make_error(lib, "get", code);
+      throw detail::make_error(*lib, "get", code);
     }
     detail::wipe(buffer.data(), buffer.size());
     cap = buffer.size() * 2 > detail::kMaxBytes ? detail::kMaxBytes
@@ -374,29 +441,29 @@ inline Secret get(const std::string &name) {
 // Delete the secret stored under `name`. A missing entry is not an error.
 inline void remove(const std::string &name) {
   detail::guard(name, "delete");
-  const detail::Library &lib = detail::require();
-  int code = lib.del(name.c_str());
-  if (code != KYLINKEYSTORE_OK) throw detail::make_error(lib, "delete", code);
+  auto lib = detail::require();
+  int code = lib->del(name.c_str());
+  if (code != KYLINKEYSTORE_OK) throw detail::make_error(*lib, "delete", code);
 }
 
 // Whether `name` is stored in the keystore.
 inline bool exists(const std::string &name) {
   detail::guard(name, "exists");
-  const detail::Library &lib = detail::require();
-  int result = lib.exists(name.c_str());
+  auto lib = detail::require();
+  int result = lib->exists(name.c_str());
   if (result == 1) return true;
   if (result == 0) return false;
   // The core returns a NEGATED error code for keystore failures.
-  throw detail::make_error(lib, "exists", -result);
+  throw detail::make_error(*lib, "exists", -result);
 }
 
 // The backend identifier, e.g. "os-keystore".
 inline std::string backend_name() {
-  const detail::Library &lib = detail::require();
+  auto lib = detail::require();
   std::size_t cap = 64;
   std::vector<char> buffer(cap);
   while (true) {
-    int code = lib.backend_name(buffer.data(), buffer.size());
+    int code = lib->backend_name(buffer.data(), buffer.size());
     if (code == KYLINKEYSTORE_OK) {
       std::string value(buffer.data());
       detail::wipe(buffer.data(), buffer.size());
@@ -405,7 +472,7 @@ inline std::string backend_name() {
     if (code != KYLINKEYSTORE_ERR_BUFFER_TOO_SMALL ||
         buffer.size() >= detail::kMaxBytes) {
       detail::wipe(buffer.data(), buffer.size());
-      throw detail::make_error(lib, "backend_name", code);
+      throw detail::make_error(*lib, "backend_name", code);
     }
     detail::wipe(buffer.data(), buffer.size());
     cap = buffer.size() * 2;

@@ -65,9 +65,9 @@ The package has **no pure-Go fallback** (decision record below). A
 `CGO_ENABLED=0` build, or a cgo build that cannot load
 `libkylinkeystore.dylib` / `libkylinkeystore.so`, fails closed: every call
 returns `*Error{Code: backend_unavailable, Op: "load"}` with the resolver's
-message. Build with `CGO_ENABLED=1` and point `KYLINKEYSTORE_LIB` /
-`KYLINKEYSTORE_DIR` at the platform core slice. Windows is unaffected — it
-loads the DLL through `syscall` and needs no cgo.
+message. Build with `CGO_ENABLED=1` and stage the platform core slice into the
+app-owned bundle. Windows is unaffected — it loads the DLL through `syscall`
+and needs no cgo.
 
 ### R5 decision record — no pure-Go fallback
 
@@ -285,13 +285,14 @@ Details, platform limits and the evidence table:
 
 ## Library resolution
 
-The C-ABI wrappers share one library-resolution contract, first match wins:
-
-1. `KYLINKEYSTORE_LIB` — path to the shared library file.
-2. `KYLINKEYSTORE_DIR` — directory containing the shared library.
-3. `target/{release,debug}[/deps]/<lib>` found by walking up from the working
-   directory or the executable directory (in-repo development).
-4. The bare library name, left to the OS loader search path.
+The C-ABI wrappers resolve only app-owned bundle paths relative to the wrapper
+source, the executable and their ancestors:
+`build/<platform>/<config>/{lib,bin}`, `lib/`, `bin/` and `stage/core/lib`.
+Each wrapper also accepts an optional explicit call-site path hook; a wrong
+explicit path is exclusive and never falls back. No module-location environment
+variable, bare name or global system-library search path is consulted. The
+single source of truth for module ids, slices, filenames and staged paths is
+[`ci/module-contract.json`](../ci/module-contract.json).
 
 The Go Unix binding resolves symbols with `dlopen`/`dlsym`, so the library is
 **not** a link-time dependency there either. A `CGO_ENABLED=0` build cannot

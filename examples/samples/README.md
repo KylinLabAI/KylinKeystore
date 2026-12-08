@@ -72,7 +72,7 @@ python scripts/sample_runner.py accept-all
 ```
 
 `accept` performs the Phase-2 acceptance checks per sample: self-test exits `0`
-with no failing case; a deliberately wrong `KYLINKEYSTORE_LIB` exits `2`; a value
+with no failing case; an explicit missing-library path exits `2`; a value
 passed on argv is rejected with exit `1`; and a stdin round trip (`set` →
 `get` size/SHA-256 → `exists` → `delete` → `exists`) behaves. `accept-all`
 runs the host-runnable matrix and fails on the first regression. All artifacts

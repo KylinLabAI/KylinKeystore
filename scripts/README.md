@@ -110,7 +110,7 @@ exception).
 | `python scripts/sample_runner.py list` | catalog + whether this host can run each sample |
 | `… build <sample>` | build a single sample |
 | `… run <sample> -- <args>` | build + execute the CLI |
-| `… accept <sample>` | Phase-2 checks: self-test `0`, wrong `KYLINKEYSTORE_LIB` → `2`, argv value → `1`, stdin round trip |
+| `… accept <sample>` | Phase-2 checks: self-test `0`, explicit missing-library path → `2`, argv value → `1`, stdin round trip |
 | `… accept-all [--strict]` | every host-runnable sample, one exit code; `--strict` makes a missing toolchain fatal (the CI matrix gate) |
 
 CI provisioning for those checks: `JNA_JAR` (the Java/Kotlin binding jar) and
@@ -157,11 +157,12 @@ These are the repo-specific decisions a reader of `build.py` should not have to 
   `build/<p>/<c>/obj/cargo`, so cargo never writes a second `target/` root into the source tree.
 - **`test` forces the debug profile on demand.** `ensure_core_library()` looks for the requested
   config's library first and builds the debug profile when absent, which keeps `build --config
-  release` + `test` a two-command local loop without a second full release build. Every wrapper suite
-  loads that one library through `KYLINKEYSTORE_LIB`.
-- **The local direct-connect hint points at the staged slice.** After a build the script prints
-  `KYLINKEYSTORE_LIB=build/<p>/<c>/stage/core/lib` — the directory holding the built shared
-  library (plus its static sibling) that every wrapper and conformance runner can load directly.
+  release` + `test` a two-command local loop without a second full release build. It stages the
+  slice into the app-owned bundle (`build/<p>/<c>/{lib,bin}`) and every wrapper suite loads from
+  there; no module-location environment variable is set.
+- **The local direct-connect hint points at the staged bundle.** After a native build the script
+  prints the staged library path under `build/<p>/<c>/{lib,bin}`, derived from the single module
+  contract in `ci/module-contract.json`.
 - **`linux-arm64` is not producible; every other platform with a binding is.** Mobile/OHOS wrappers
   exist now, so `ios-arm64`, `android-arm64` and `ohos-arm64` are in `PRODUCIBLE_PLATFORMS` **and in
   `EXPECTED_RELEASE_SLOTS`** (OD-1) — and they need a real cross toolchain:

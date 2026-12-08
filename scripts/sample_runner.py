@@ -16,8 +16,9 @@ Commands
 
 Phase-2 acceptance per sample (plan §6):
   1. `--self-test` exits 0 and every E2E case is pass/skip (no fail);
-  2. a deliberately wrong `KYLINKEYSTORE_LIB` exits 2 (Rust is statically
-     linked -> recorded as not applicable);
+  2. an explicit missing-library path fails closed with exit 2 through the
+     Python wrapper's call-site hook (Rust is statically linked -> recorded as
+     not applicable);
   3. `--set <name> <value-on-argv>` is rejected with exit 1;
   4. stdin round trip: `--set` (value on stdin) -> `--get` (size + SHA-256
      prefix only) -> `--exists true` -> `--delete` -> `--exists false`.
@@ -37,6 +38,8 @@ import sys
 import tarfile
 import uuid
 from pathlib import Path
+
+from module_contract import clean_environment
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SAMPLES_ROOT = REPO_ROOT / "examples" / "samples"
@@ -218,17 +221,34 @@ def ensure_js_lite_module() -> Path:
 
 
 def base_env(core: Path) -> dict:
-    env = os.environ.copy()
-    env["KYLINKEYSTORE_LIB"] = str(core / "lib" / CORE_LIBS[HOST])
-    env["KYLINKEYSTORE_DIR"] = str(core)
-    return env
+    """Samples resolve the module from their app-owned bundle, not from the shell."""
+    return clean_environment(os.environ)
 
 
-def wrong_lib_env(core: Path, out: Path) -> dict:
-    env = base_env(core)
-    env["KYLINKEYSTORE_LIB"] = str(out / "missing" / CORE_LIBS[HOST])
-    env.pop("KYLINKEYSTORE_DIR", None)
-    return env
+def probe_missing_library(out: Path) -> tuple[bool, str]:
+    """Independent fail-closed probe using an explicit call-site path only."""
+    missing = out / "missing" / CORE_LIBS[HOST]
+    script = (
+        "import sys\n"
+        "import kylinkeystore as ks\n"
+        "ks.set_library_path(%r)\n" % str(missing) +
+        "try:\n"
+        "    ks.backend_name()\n"
+        "except ks.KylinKeystoreError as exc:\n"
+        "    print('error %s %s' % (exc.code, exc.op))\n"
+        "    sys.exit(2 if exc.code == 'backend_unavailable' and exc.op == 'load' else 3)\n"
+        "print('unexpected success')\n"
+        "sys.exit(1)\n"
+    )
+    env = base_env(out)
+    env["PYTHONPATH"] = str(REPO_ROOT / "wrappers" / "python")
+    completed = subprocess.run([sys.executable, "-c", script],
+                               env=env, capture_output=True, text=True)
+    if completed.returncode != 2:
+        return False, "exit %d (want 2) for an explicit missing-library path" % completed.returncode
+    if "error backend_unavailable load" not in completed.stdout:
+        return False, "missing-library probe did not report backend_unavailable/load"
+    return True, "explicit missing-library path -> backend_unavailable(op=load), exit 2"
 
 
 # ── toolchain discovery ──────────────────────────────────────────────────────
@@ -553,15 +573,13 @@ def accept(sample: str) -> bool:
            % (len(cases), sorted(expected - set(observed)),
               sorted(bad)))
 
-    # 2) wrong KYLINKEYSTORE_LIB -> 2 (Rust links the core crate statically;
-    #    every other binding fails closed — R5 removed the Go pure-Go fallback).
+    # 2) an explicit missing-library path -> 2 (Rust links the core statically;
+    #    the probe uses the Python wrapper's call-site hook and no environment).
     if runner.get("statically_linked"):
-        record("wrong-lib exit 2", True, "not applicable: statically linked")
+        record("missing-lib exit 2", True, "not applicable: statically linked")
     else:
-        bad = wrong_lib_env(core, out)
-        completed = _run_ok(runner, ["--backend"], env=bad)
-        record("wrong-lib exit 2", completed.returncode == 2,
-               "exit=%d" % completed.returncode)
+        ok, detail = probe_missing_library(out)
+        record("missing-lib exit 2", ok, detail)
 
     # 3) --set with a value on argv is rejected
     completed = _run_ok(runner, ["--set", "argv.name", "argv.value"])

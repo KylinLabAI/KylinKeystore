@@ -42,6 +42,15 @@ from string import Template
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = REPO_ROOT / "test" / "fixtures" / "cases.json"
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+from module_contract import (  # noqa: E402
+    ContractError,
+    clean_environment,
+    host_platform_slug,
+    native_file,
+    resolve_library,
+)
 
 
 def fingerprint(value: str) -> str:
@@ -693,43 +702,48 @@ KOTLIN_TOOL_JARS = (
 )
 
 
-def build_core(env: dict[str, str]) -> None:
-    proc = subprocess.run(
-        ["cargo", "build", "--quiet", "-p", "kylinkeystore"],
-        cwd=str(REPO_ROOT),
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-    )
-    if proc.returncode != 0:
-        raise SystemExit("cargo build -p kylinkeystore failed:\n" + proc.stderr)
+def build_core(env: dict[str, str]) -> Path:
+    """Build through the canonical entry, then stage into the app-owned bundle.
+
+    `env` is kept for callers that prepare a clean child environment; the build
+    entry applies the same clean-environment policy itself and owns the target
+    triple, profile and output layout.
+    """
+    import build as build_script  # noqa: PLC0415  (single build authority)
+
+    slug = host_platform_slug()
+    root = build_script.build_dir(slug, "debug")
+    built = build_script.build_core(root, slug, "debug")
+    if built is None or not Path(built).is_file():
+        raise SystemExit(
+            "cargo build did not produce the core library for %s under %s" % (slug, root))
+    return stage_bundle_library(built, slug, "debug")
 
 
-def core_library() -> Path:
-    explicit = os.environ.get("KYLINKEYSTORE_LIB")
+def core_library(explicit: str | Path | None = None) -> Path:
+    """Resolve the core from an explicit call-site path or the app-owned bundle."""
     if explicit:
-        path = Path(explicit)
+        path = Path(explicit).resolve()
         if not path.is_file():
-            raise SystemExit(f"KYLINKEYSTORE_LIB does not exist: {path}")
+            raise SystemExit(f"explicit core library does not exist: {path}")
         return path
+    try:
+        return resolve_library(roots=[REPO_ROOT], platform_slug=host_platform_slug())
+    except ContractError as exc:
+        raise SystemExit(str(exc)) from exc
 
-    name = {
-        "win32": "kylinkeystore.dll",
-        "darwin": "libkylinkeystore.dylib",
-    }.get(sys.platform, "libkylinkeystore.so")
-    for profile in ("release", "debug"):
-        # scripts/build.py layout: build/<platform>/<config>/obj/cargo/<triple>/<profile>/
-        for path in sorted(REPO_ROOT.glob(f"build/*/*/obj/cargo/*/{profile}/{name}")):
-            if path.is_file():
-                return path
-    for profile in ("release", "debug"):
-        # Legacy fallback: a hand-run `cargo build` in the repo root.
-        for sub in ("", "deps"):
-            path = REPO_ROOT / "target" / profile / sub / name
-            if path.is_file():
-                return path
-    raise SystemExit("core library not found; run `python3 scripts/build.py build`")
+
+def stage_bundle_library(library: Path, platform_slug: str | None = None,
+                         config: str = "release") -> Path:
+    """Stage the resolved core into the app-owned bundle used by every wrapper."""
+    slug = platform_slug or host_platform_slug()
+    folder = "bin" if slug.startswith("windows-") else "lib"
+    destination = REPO_ROOT / "build" / slug / config / folder / native_file(slug)
+    source = Path(library).resolve()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if source != destination.resolve():
+        shutil.copy2(source, destination)
+    return destination
 
 
 def expand_expect(expect: dict, variables: dict[str, str]) -> dict:
@@ -825,6 +839,11 @@ def main() -> int:
         action="store_true",
         help="skip `cargo build -p kylinkeystore` (the library must already exist)",
     )
+    parser.add_argument(
+        "--library",
+        help="explicit core library path; it is staged into the app-owned bundle "
+             "and is exclusive, with no environment or system-library fallback",
+    )
     args = parser.parse_args()
 
     fixture = json.loads(FIXTURES.read_text(encoding="utf-8"))
@@ -832,11 +851,13 @@ def main() -> int:
     if not cases:
         raise SystemExit("no conformance cases")
 
-    env = os.environ.copy()
-    if not args.no_build:
-        build_core(env)
-    library = core_library()
-    env["KYLINKEYSTORE_LIB"] = str(library)
+    env = clean_environment(os.environ)
+    if args.library:
+        library = stage_bundle_library(core_library(args.library))
+    elif args.no_build:
+        library = stage_bundle_library(core_library())
+    else:
+        library = build_core(env)
     print(f"core library: {library}")
 
     run_id = f"{os.getpid()}-{time.time_ns()}"

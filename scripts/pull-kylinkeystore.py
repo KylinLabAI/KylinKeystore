@@ -16,8 +16,9 @@ product name is hard-coded; devs and CI run it, never `kyart` flags by hand. It:
      `kyart install --frozen` under --frozen (single-platform CI: strict). The
      install resolves the dependency closure and links the package into
      `vendor/kylinkeystore/`, writing `kylinartifacts.lock`.
-  4. Prints the env contract (`export KYLINKEYSTORE_DIR=...`) that the wrappers
-     and `test/` runners use to find the cdylib and the C-ABI header.
+  4. Prints the app-owned bundle path where the dependency was linked. Wrappers
+     and `test/` runners resolve modules relative to that bundle, not from an
+     environment contract.
 
 Verification (sha256, fail-closed) is built into kyart; this script never
 re-implements it. Run from the repo root.
@@ -122,11 +123,6 @@ def ensure_manifest(repo_root, product, version, platform):
     log("declared %s@%s in %s" % (product, version, path))
 
 
-def env_var_for(product):
-    """KYLINKEYSTORE_DIR-style contract name from a product slug."""
-    return (product.replace("-", "").upper() + "_DIR")
-
-
 def main():
     ap = argparse.ArgumentParser(description="Consume the KylinKeystore SDK via kyart.")
     ap.add_argument("--product", default=PRODUCT)
@@ -159,10 +155,9 @@ def main():
         log("ERROR: kyart failed (exit %d)" % r.returncode)
         return r.returncode
 
-    contract = env_var_for(args.product)
     link = Path(LINK_DIR)
-    log("binary ready at %s — load it via: export %s=%s" % (link, contract, link))
-    print("export %s=%s" % (contract, link.resolve()))
+    log("binary ready in the app-owned bundle at %s" % link.resolve())
+    print(str(link.resolve()))
     return 0
 
 

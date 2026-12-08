@@ -9,13 +9,15 @@
  * No storage logic, no rules — the Rust core is the only layer that talks to
  * the OS keystore.
  *
- * Library resolution (first match wins):
+ * Library resolution:
  *
- *  1. `KYLINKEYSTORE_LIB` — path to the shared library file.
- *  2. `KYLINKEYSTORE_DIR` — directory containing the shared library.
- *  3. `target/{release,debug}[/deps]/<lib>` found by walking up from this
- *     wrapper directory (in-repo development).
- *  4. The bare library name, left to the OS loader search path.
+ *  1. An explicit call-site path passed to `setLibraryPath` (exclusive).
+ *  2. App-owned bundle paths relative to this package, the executable and
+ *     their ancestors: `build/<platform>/<config>/{lib,bin}`, `lib/`, `bin/`
+ *     and `stage/core/lib`.
+ *
+ * No module-location environment variable, bare name or global system search
+ * path is consulted.
  *
  * Secret values are returned as a redacted `Secret` whose `expose()` is the
  * only reader; `toString()` / `toJSON()` / `util.inspect` render `****`.
@@ -122,25 +124,69 @@ function isFile(candidate) {
   }
 }
 
+let explicitLibraryPath = null;
+
+function setLibraryPath(explicitPath) {
+  explicitLibraryPath = path.resolve(explicitPath);
+  libraryOpened = false;
+  openFailure = null;
+}
+
+function bundleRoots() {
+  const roots = [];
+  const anchors = [__dirname, path.dirname(process.execPath)];
+  for (const anchor of anchors) {
+    let current = anchor;
+    for (let level = 0; level < 8; level++) {
+      if (!roots.includes(current)) roots.push(current);
+      const parent = path.dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
+  }
+  return roots;
+}
+
 function resolveLibraryPath() {
-  const explicit = process.env.KYLINKEYSTORE_LIB;
-  if (explicit) return explicit;
   const name = libraryFileName();
-  const directory = process.env.KYLINKEYSTORE_DIR;
-  if (directory) return path.join(directory, name);
-  let current = __dirname;
-  for (let level = 0; level < 8; level++) {
-    for (const profile of ['release', 'debug']) {
-      for (const sub of ['', 'deps']) {
-        const candidate = path.join(current, 'target', profile, sub, name);
-        if (isFile(candidate)) return candidate;
+  if (explicitLibraryPath !== null) {
+    if (!isFile(explicitLibraryPath)) {
+      throw new KylinKeystoreError(
+        BACKEND_UNAVAILABLE, 'load',
+        `native module kylinkeystore-core (${name}) not found at explicit path ` +
+        `${explicitLibraryPath}; no fallback is attempted`);
+    }
+    return explicitLibraryPath;
+  }
+  const searched = [];
+  for (const root of bundleRoots()) {
+    const build = path.join(root, 'build');
+    if (fs.existsSync(build)) {
+      for (const platformDir of fs.readdirSync(build)) {
+        const platformPath = path.join(build, platformDir);
+        if (!fs.statSync(platformPath).isDirectory()) continue;
+        for (const configDir of fs.readdirSync(platformPath)) {
+          const configPath = path.join(platformPath, configDir);
+          if (!fs.statSync(configPath).isDirectory()) continue;
+          for (const sub of ['lib', 'bin']) {
+            searched.push(path.join(configPath, sub, name));
+          }
+        }
       }
     }
-    const parent = path.dirname(current);
-    if (parent === current) break;
-    current = parent;
+    for (const sub of ['lib', 'bin', 'stage/core/lib']) {
+      searched.push(path.join(root, sub, name));
+    }
   }
-  return name; // bare name — left to the OS loader search path
+  for (const candidate of new Set(searched)) {
+    if (isFile(candidate)) return candidate;
+  }
+  throw new KylinKeystoreError(
+    BACKEND_UNAVAILABLE, 'load',
+    `native module kylinkeystore-core (${name}) is missing from the app-owned bundle. ` +
+    `Stage it with 'npm run build' through scripts/build.py or pass an explicit path ` +
+    `to setLibraryPath; no environment or global system-library fallback is attempted. ` +
+    `Searched: ${[...new Set(searched)].join(', ')}`);
 }
 
 let addon = null;
@@ -172,13 +218,12 @@ function native() {
     if (openFailure) {
       throw new KylinKeystoreError(BACKEND_UNAVAILABLE, 'load', openFailure);
     }
-    const libPath = resolveLibraryPath();
     try {
+      const libPath = resolveLibraryPath();
       loaded.open(toCString(libPath));
     } catch (failure) {
-      // The addon reports `load <path>: <reason>`; never retry within the
-      // process (matches every other wrapper: fail closed, report on each
-      // call rather than at require time).
+      // A resolver failure is already a KylinKeystoreError; the addon reports
+      // `load <path>: <reason>`. Both fail closed for the whole process.
       openFailure = failure.message || String(failure);
       throw new KylinKeystoreError(BACKEND_UNAVAILABLE, 'load', openFailure);
     }
@@ -303,6 +348,7 @@ module.exports = {
   delete: del,
   exists,
   backendName,
+  setLibraryPath,
   KylinKeystoreError,
   Secret,
   INVALID_ARG,

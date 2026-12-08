@@ -19,13 +19,11 @@ swift/
 - **Thin glue only.** No vendored header copy: the C function-pointer types
   (`@convention(c)`) mirror `core/include/kylinkeystore.h` directly, so the
   contract cannot drift, and nothing links at build time.
-- **Runtime library resolution** (first match wins), identical to every other
-  wrapper:
-  1. `KYLINKEYSTORE_LIB` — path to the shared library file
-  2. `KYLINKEYSTORE_DIR` — directory containing the shared library
-  3. `target/{release,debug}[/deps]/<lib>` walking up from the working
-     directory (in-repo development)
-  4. the bare library name, left to the OS loader search path
+- **Runtime library resolution** uses app-owned bundle paths relative to this
+  source file, the bundle executable and their ancestors; an explicit path
+  passed to `setLibraryPath(_:)` is exclusive. See
+  [`../README.md`](../README.md#library-resolution) and the single module
+  contract in [`ci/module-contract.json`](../../ci/module-contract.json).
 - **Shared stable error codes** (`invalid_arg`, `invalid_utf8`, `not_found`,
   `buffer_too_small`, `backend_unavailable`, `access_denied`, `not_utf8`,
   `other`) on `KylinKeystoreError.code`.
@@ -48,8 +46,8 @@ swift/
   slice** (`build/ios-arm64/<config>/lib/libkylinkeystore.a`, wrapped in an
   `.xcframework` by `scripts/build.py`) and the app links it. The wrapper
   resolves the six C-ABI symbols directly from the app's bridging header
-  (`#import <kylinkeystore.h>`) and treat the handle as a sentinel.
-  `KYLINKEYSTORE_LIB` / `KYLINKEYSTORE_DIR` do not apply there.
+  (`#import <kylinkeystore.h>`) and treats the handle as a sentinel. The
+  desktop bundle resolver does not apply to the static slice.
 
 ## Commands
 
