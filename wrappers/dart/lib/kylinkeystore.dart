@@ -5,13 +5,11 @@
 /// a Dart string. No storage logic, no rules — the Rust core is the only layer
 /// that talks to the OS keystore.
 ///
-/// Library resolution (first match wins):
-///
-/// 1. `KYLINKEYSTORE_LIB` — path to the shared library file.
-/// 2. `KYLINKEYSTORE_DIR` — directory containing the shared library.
-/// 3. `target/{release,debug}[/deps]/<lib>` found by walking up from the
-///    package root (in-repo development).
-/// 4. The bare library name, left to the OS loader search path.
+/// Library resolution uses only app-owned bundle paths relative to the package,
+/// the executable and their ancestors: `build/<platform>/<config>/{lib,bin}`,
+/// `lib/`, `bin/` and `stage/core/lib`. An explicit call-site path passed to
+/// `setLibraryPath` is exclusive. No module-location environment variable or
+/// global system-library search path is consulted on desktop.
 ///
 /// Secret values are returned as a redacted [Secret] whose `expose` is the
 /// only reader; `toString` always renders `****`.
@@ -125,35 +123,83 @@ String? _packageRoot() {
   return null;
 }
 
-String _resolvePath() {
-  final explicit = Platform.environment['KYLINKEYSTORE_LIB'];
-  if (explicit != null && explicit.isNotEmpty) return explicit;
-  final name = _libraryName();
-  final dir = Platform.environment['KYLINKEYSTORE_DIR'];
-  if (dir != null && dir.isNotEmpty) return _join(dir, name);
-  // Anchors for the in-repo `target/` walk-up. `Platform.script` reaches the
-  // package root for `dart run`, but under `dart test` it points into the pub
-  // cache — the current directory is the reliable second anchor there.
-  final anchors = <String>[
-    if (_packageRoot() case final root?) root,
-    Directory.current.path,
-  ];
-  for (final anchor in anchors) {
-    var current = anchor;
+String? _explicitLibraryPath;
+
+/// Set an exclusive call-site path. A wrong path never falls back.
+void setLibraryPath(String path) {
+  _explicitLibraryPath = path;
+  _lib = null;
+  _loadError = null;
+}
+
+List<String> _bundleRoots() {
+  final roots = <String>[];
+  void addAncestors(String start) {
+    var current = Directory(start).absolute.path;
     for (var depth = 0; depth < 8; depth++) {
-      for (final profile in const ['release', 'debug']) {
-        for (final sub in const ['', 'deps']) {
-          final leaf = sub.isEmpty ? profile : _join(profile, sub);
-          final candidate = _join(_join(current, 'target'), leaf, name);
-          if (File(candidate).existsSync()) return candidate;
-        }
-      }
+      if (!roots.contains(current)) roots.add(current);
       final parent = Directory(current).parent.path;
       if (parent == current) break;
       current = parent;
     }
   }
-  return name;
+
+  final root = _packageRoot();
+  if (root != null) addAncestors(root);
+  try {
+    addAncestors(File(Platform.resolvedExecutable).parent.path);
+  } catch (_) {
+    // A non-file executable still leaves package and cwd anchors.
+  }
+  addAncestors(Directory.current.path);
+  return roots;
+}
+
+List<String> _candidatePaths() {
+  final name = _libraryName();
+  final candidates = <String>[];
+  for (final root in _bundleRoots()) {
+    final build = Directory(_join(root, 'build'));
+    if (build.existsSync()) {
+      for (final platform in build.listSync()) {
+        if (platform is! Directory) continue;
+        for (final config in platform.listSync()) {
+          if (config is! Directory) continue;
+          candidates.add(_join(_join(config.path, 'lib'), name));
+          candidates.add(_join(_join(config.path, 'bin'), name));
+        }
+      }
+    }
+    candidates.add(_join(_join(root, 'lib'), name));
+    candidates.add(_join(_join(root, 'bin'), name));
+    candidates.add(_join(_join(_join(_join(root, 'stage'), 'core'), 'lib'), name));
+  }
+  return candidates.toSet().toList();
+}
+
+String _resolvePath() {
+  final name = _libraryName();
+  final explicit = _explicitLibraryPath;
+  if (explicit != null && explicit.isNotEmpty) {
+    final file = File(explicit).absolute;
+    if (!file.existsSync()) {
+      throw KylinKeystoreError(
+        codeBackendUnavailable, 'load',
+        'native module kylinkeystore-core ($name) not found at explicit path '
+        '${file.path}; no fallback is attempted');
+    }
+    return file.path;
+  }
+  final searched = _candidatePaths();
+  for (final candidate in searched) {
+    if (File(candidate).existsSync()) return candidate;
+  }
+  throw KylinKeystoreError(
+    codeBackendUnavailable, 'load',
+    'native module kylinkeystore-core ($name) is missing from the app-owned bundle. '
+    'Stage it with a build or pass an explicit path to setLibraryPath; no '
+    'environment or global system-library fallback is attempted. '
+    'Searched: ${searched.join(', ')}');
 }
 
 DynamicLibrary? _lib;
@@ -164,22 +210,19 @@ DynamicLibrary _require() {
   if (local != null) return local;
   if (_loadError == null) {
     try {
-      final explicit = Platform.environment['KYLINKEYSTORE_LIB'];
-      if (explicit != null && explicit.isNotEmpty) {
-        _lib = DynamicLibrary.open(explicit);
-      } else if (Platform.isIOS) {
+      if (Platform.isIOS) {
         // The iOS slice is a static library linked into the Runner binary; the
         // Dart FFI symbols resolve from the process image (no dlopen in an app).
         _lib = DynamicLibrary.process();
       } else if (Platform.isAndroid) {
-        // Packaged by `kylinkeystore_flutter` under `jniLibs/arm64-v8a/`.
+        // Package-provided native library directory (standard Android loader).
         _lib = DynamicLibrary.open('libkylinkeystore.so');
       } else {
         _lib = DynamicLibrary.open(_resolvePath());
       }
       return _lib!;
     } catch (exc) {
-      _loadError = 'load: $exc';
+      _loadError = 'load kylinkeystore-core: $exc';
     }
   }
   throw KylinKeystoreError(codeBackendUnavailable, 'load', _loadError ?? '');

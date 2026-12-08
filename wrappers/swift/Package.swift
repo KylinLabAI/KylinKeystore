@@ -1,10 +1,11 @@
 // swift-tools-version: 5.9
 // KylinKeystore — Swift SDK (SPM package over the C-ABI core).
 //
-// Pure-Swift target: the core library is resolved and loaded at RUNTIME with
-// the shared wrapper contract (KYLINKEYSTORE_LIB -> KYLINKEYSTORE_DIR ->
-// target/{release,debug} walk-up -> bare OS-loader name), so this package
-// carries no vendored header copy and links nothing at build time.
+// Pure-Swift target: the core library is resolved and loaded at RUNTIME from
+// app-owned bundle paths relative to this source file and the bundle
+// executable; an explicit call-site path hook is exclusive. See the shared
+// wrapper contract in wrappers/README.md and ci/module-contract.json. This
+// package carries no vendored header copy and links nothing at build time.
 //
 // NOTE: this host (Windows dev machine) has no swiftc — sources are delivered
 // and documented, but `swift build` / `swift test` are deferred. See README.md.

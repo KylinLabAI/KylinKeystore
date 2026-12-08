@@ -24,8 +24,8 @@ python3 scripts/build.py build
 Steps performed:
 
 1. `cargo build --locked --target <core triple>` with `CARGO_TARGET_DIR` redirected into `build/<platform>/<config>/obj/cargo`
-2. `stage_core_slice()` copies `core/include/kylinkeystore.h` plus the shared and static libraries into `build/<platform>/<config>/stage/core/lib`, writes the in-package metadata last, and tars the core slice into `pkg/`
-3. The script prints `KYLINKEYSTORE_LIB=build/<platform>/<config>/stage/core/lib`
+2. `stage_core_slice()` copies `core/include/kylinkeystore.h` plus the shared and static libraries into `build/<platform>/<config>/stage/core/lib`, stages the shared slice into the app-owned `lib/` (or Windows `bin/`) bundle, writes the in-package metadata last, and tars the core slice into `pkg/`
+3. The script prints the staged app-owned library path derived from `ci/module-contract.json`
 
 Key parameters:
 
@@ -84,7 +84,7 @@ python3 scripts/build.py test --lang python
 - `cpp` / `java` / `kotlin`: no standalone suite — covered by the conformance runner
 - the cross-language conformance suite once for the whole language set, against the one core library guaranteed by `ensure_core_library()` (it builds the debug profile on demand when the requested config's library is absent)
 
-The suite loads the library through `KYLINKEYSTORE_LIB` (Python `unittest discover -s wrappers/python`, `go test ./...`, `dart test`, `npm run build && npm test`, …). Standalone equivalents:
+The suite loads the library from the app-owned bundle (Python `unittest discover -s wrappers/python`, `go test ./...`, `dart test`, `npm run build && npm test`, …). Standalone equivalents:
 
 ```bash
 cargo test --workspace
@@ -96,7 +96,7 @@ python test/runners/conformance.py --lang rust --lang go --lang python \
     --lang dart --lang cpp --lang java --lang kotlin --lang node
 ```
 
-Set `KYLINKEYSTORE_LIB` (absolute path to the shared library file) or `KYLINKEYSTORE_DIR` (the directory containing it) before running a wrapper by hand; the loader order is `KYLINKEYSTORE_LIB` → `KYLINKEYSTORE_DIR` → `target/{release,debug}` → the OS loader path. `wrappers/cpp`, `java`, `kotlin` and `swift` are plain-`main` / framework-less harnesses; their compile recipes live in the harness headers and in `wrappers/README.md`.
+For a wrapper run by hand, stage the platform slice into the app-owned bundle (`build/<platform>/<config>/{lib,bin}`) or call the wrapper's explicit path hook. No module-location environment variable is consulted. `wrappers/cpp`, `java`, `kotlin` and `swift` are plain-`main` / framework-less harnesses; their compile recipes live in the harness headers and in `wrappers/README.md`.
 
 ### Rust facade (no C ABI)
 
@@ -161,10 +161,9 @@ python3 scripts/build.py publish --version v0.1.0 --strict
 - **`dev` is the `sdk` form with no launch command.** It builds the core (debug); `python3 scripts/build.py dev --dry-run` prints the plan with zero side effects. The daily gate remains `build` + `test`.
 - **`build/` is the only artifact root**: `build/<platform>/<config>/{gen,obj,lib,bin,stage,test,pkg}`, `build/dist/` (delivery staging), `build/.cache/`. The old root `dist/` was deleted; `clean` must not delete `build/.cache` unless you explicitly ask.
 - **Security invariants** (treat a violation as a defect): `RedactedSecret` implements no `Debug` / `Display` / `Serialize` / `Deserialize` / `Deref`, `expose()` is the only read path; the SDK never reads secrets from env vars or argv; `kylinkeystore_get` writes into a caller-owned buffer and nothing is printed or logged; backend errors map onto the shared error variants without leaking raw detail.
-- **Environment variables**: `KYLINKEYSTORE_LIB` / `KYLINKEYSTORE_DIR` (library resolution), `KYLINARTIFACTS_DIR` / `KYLIN_OPC_DIR` / `KYLINARTIFACTS_VERSION` (publish tooling). No secret is ever passed through the environment.
+- **Environment variables**: `KYLINARTIFACTS_DIR` / `KYLIN_OPC_DIR` / `KYLINARTIFACTS_VERSION` (publish tooling only). Native modules are resolved from the app-owned bundle; no secret is ever passed through the environment.
 - **Runtime files** go to the system temp directory, never into the repository tree.
 - **Caveats found while writing this doc**:
-  - `scripts/README.md` says the post-build hint `KYLINKEYSTORE_LIB=build/<p>/<c>/stage/core/lib` is "the directory holding the built shared library", but every wrapper treats `KYLINKEYSTORE_LIB` as the **file** path and reserves `KYLINKEYSTORE_DIR` for the directory. `scripts/build.py` prints a directory. Use `KYLINKEYSTORE_DIR=<printed path>`, or set `KYLINKEYSTORE_LIB` to the `.dylib` / `.so` / `.dll` inside it.
   - `swift` is listed as a wrapper but `swift build` / `swift test` are deferred (no Swift toolchain on every host) and the Windows runtime loader is a fail-closed stub.
   - Python is required by the build entry but the repo pins no Python version; only Rust `1.98` is recorded as verified.
 
@@ -173,8 +172,8 @@ python3 scripts/build.py publish --version v0.1.0 --strict
 ## Platform notes
 
 - **Python command name**: the repo uses `python3`; on Windows the same interpreter may be spelled `python`.
-- **Environment variables in a shell**: POSIX shells use `VAR=value command` or `export VAR=value`; PowerShell uses `$env:VAR = "value"`. The SDK reads the variables itself, so only the shell syntax differs.
+- **Environment variables in a shell**: POSIX shells use `VAR=value command` or `export VAR=value`; PowerShell uses `$env:VAR = "value"`. The SDK does not read module-location variables, so only publish tooling variables use this syntax.
 - **Temp directory**: `%TEMP%` on Windows, `$TMPDIR` on macOS, `/tmp` on Linux — used for background logs; never the repo tree.
 - **Secret backend per platform** (the only real per-OS behavior in this repo): macOS Keychain, Linux Secret Service (`libsecret` and a running secret-service daemon, normally shipped with the desktop session), Windows Credential Manager. When no Secret Service is reachable on Linux, the SDK falls back to `pass` if the CLI is installed and its store is initialised (a GPG key that decrypts non-interactively is required); a headless box with neither backend surfaces `backend_unavailable`.
-- **Library names**: `.dylib` on macOS, `.so` on Linux, `.dll` on Windows — the wrappers resolve the right one from `KYLINKEYSTORE_LIB` / `KYLINKEYSTORE_DIR`.
+- **Library names**: `.dylib` on macOS, `.so` on Linux, `.dll` on Windows — the wrappers resolve the right one from the single module contract and the app-owned bundle.
 - **Platform restriction is enforced in code**: only `any`, `darwin-x64`, `darwin-arm64`, `linux-x64`, `windows-x64` are producible; mobile/OHOS/wasm/`linux-arm64` are rejected at argument time, so no per-OS build special-casing is needed in these commands.

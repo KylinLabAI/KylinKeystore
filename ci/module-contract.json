@@ -1,0 +1,122 @@
+{
+  "schema_version": "1.0.0",
+  "product": "kylinkeystore",
+  "version": "0.1.0",
+  "environment_policy": {
+    "forbidden_module_locators": [
+      "KYLINKEYSTORE_DIR",
+      "KYLINKEYSTORE_LIB",
+      "KYLINKEYSTORE_LIB_DIR"
+    ],
+    "rule": "The installed bundle owns every module. Resolve only from explicit call-site paths or executable/package/code-source-relative app-owned bundle paths; never read a module-location environment variable and never fall back to a global system library."
+  },
+  "modules": [
+    {
+      "id": "kylinkeystore-core",
+      "version_pin": "0.1.0",
+      "platform_slices": [
+        "darwin-x64",
+        "darwin-arm64",
+        "linux-x64",
+        "windows-x64",
+        "ios-arm64",
+        "android-arm64",
+        "ohos-arm64"
+      ],
+      "binding": "Rust cdylib/staticlib behind the stable C ABI; dlopen/LoadLibrary/ctypes/JNA/dart:ffi on desktop, static link on iOS, package-provided native library on mobile and OHOS",
+      "native_file": {
+        "darwin-*": "libkylinkeystore.dylib",
+        "linux-*": "libkylinkeystore.so",
+        "windows-*": "kylinkeystore.dll",
+        "ios-*": "libkylinkeystore.a",
+        "android-*": "libkylinkeystore.so",
+        "ohos-*": "libkylinkeystore.so"
+      },
+      "dev_materialization_path": "build/<platform>/<config>/obj/cargo/<triple>/<profile>/<native_file>",
+      "build_stage_path": {
+        "unix": "build/<platform>/<config>/lib/<native_file>",
+        "windows": "build/<platform>/<config>/bin/<native_file>",
+        "package": "build/<platform>/<config>/stage/core/lib/<native_file>",
+        "ios": "build/<platform>/<config>/stage/core/Frameworks/KylinKeystore.xcframework"
+      },
+      "install_path": {
+        "desktop_unix": "<bundle>/lib/<native_file>",
+        "desktop_windows": "<bundle>/bin/<native_file>",
+        "android": "<bundle>/jni/<abi>/<native_file>",
+        "ios": "<bundle>/Frameworks/KylinKeystore.xcframework",
+        "ohos": "<bundle>/libs/<abi>/<native_file>"
+      },
+      "runtime_resolver": "scripts/module_contract.py::resolve_library — explicit call-site path is exclusive; otherwise executable/package/code-source-relative app-owned bundle paths only; no environment lookup and no global system-library fallback",
+      "integrity_proof": "Cargo.toml [workspace.package] version and core/Cargo.toml crate pin, cross-checked by test/e2e/kylinartifacts.lock frozen core_slices and build/<platform>/<config>/pkg/*.sha256"
+    },
+    {
+      "id": "kylinkeystore-node-addon",
+      "version_pin": "0.1.0",
+      "platform_slices": [
+        "darwin-x64",
+        "darwin-arm64",
+        "linux-x64",
+        "windows-x64"
+      ],
+      "binding": "Node raw N-API addon that calls the stable C ABI core; loaded by the package's index.js",
+      "native_file": {
+        "darwin-*": "kylinkeystore.node",
+        "linux-*": "kylinkeystore.node",
+        "windows-*": "kylinkeystore.node"
+      },
+      "dev_materialization_path": "wrappers/node/build/Release/kylinkeystore.node",
+      "build_stage_path": {
+        "dev": "wrappers/node/build/Release/<native_file>",
+        "bundle": "build/<platform>/<config>/lib/<native_file>",
+        "package": "build/<platform>/<config>/stage/js/lib/<native_file>"
+      },
+      "install_path": {
+        "package": "<bundle>/wrappers/node/build/Release/<native_file>",
+        "app": "<bundle>/bin/<native_file>"
+      },
+      "runtime_resolver": "wrappers/node/index.js::setAddonPath / resolveAddonPath — explicit call-site path is exclusive; otherwise package-relative and app-owned bundle paths only; no environment lookup and no global system-library fallback",
+      "integrity_proof": "wrappers/node/package.json version pin and test/e2e/kylinartifacts.lock frozen js-any wrapper asset"
+    },
+    {
+      "id": "kylinkeystore-arkts-napi",
+      "version_pin": "0.1.0",
+      "platform_slices": [
+        "ohos-arm64"
+      ],
+      "binding": "Prebuilt OHOS NAPI module linked against the ohos-arm64 core slice; loaded from the HAP native-library directory",
+      "native_file": {
+        "ohos-*": "libkylinkeystore_arkts.so"
+      },
+      "dev_materialization_path": "wrappers/arkts/libs/arm64-v8a/libkylinkeystore_arkts.so",
+      "build_stage_path": {
+        "package": "build/<platform>/<config>/stage/arkts/libs/arm64-v8a/<native_file>"
+      },
+      "install_path": {
+        "hap": "<bundle>/libs/arm64-v8a/<native_file>"
+      },
+      "runtime_resolver": "package-provided native library directory resolved by the OHOS loader; scripts/module_contract.py::resolve_library validates the staged module without environment lookup or global fallback",
+      "integrity_proof": "wrappers/arkts/oh-package.json5 version pin and test/e2e/kylinartifacts.lock frozen arkts-ohos-arm64 wrapper asset"
+    },
+    {
+      "id": "kylinkeystore-wasm",
+      "version_pin": "0.1.0",
+      "platform_slices": [
+        "wasm32"
+      ],
+      "binding": "Rust core compiled to wasm32-unknown-unknown and instantiated by the js-lite package with host-provided keystore imports",
+      "native_file": {
+        "wasm32": "kylinkeystore.wasm"
+      },
+      "dev_materialization_path": "build/any/<config>/obj/cargo/wasm32-unknown-unknown/<profile>/kylinkeystore.wasm",
+      "build_stage_path": {
+        "package": "wrappers/js-lite/kylinkeystore.wasm",
+        "bundle": "build/any/<config>/lib/<native_file>"
+      },
+      "install_path": {
+        "package": "<bundle>/kylinkeystore.wasm"
+      },
+      "runtime_resolver": "package-relative URL resolved by wrappers/js-lite/index.js; explicit bytes/URL call-site hook is exclusive; no environment lookup and no global fallback",
+      "integrity_proof": "wrappers/js-lite/package.json files[] and test/e2e/kylinartifacts.lock frozen jslite-any wrapper asset"
+    }
+  ]
+}

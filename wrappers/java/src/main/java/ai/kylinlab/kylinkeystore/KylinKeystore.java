@@ -5,6 +5,7 @@ import com.sun.jna.Native;
 import com.sun.jna.ptr.LongByReference;
 
 import java.io.File;
+import java.net.URISyntaxException;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
@@ -21,14 +22,12 @@ import java.util.Arrays;
  * into a Java type. No storage logic, no rules — the Rust core is the only
  * layer that talks to the OS keystore.
  *
- * <p>Library resolution (first match wins):
- * <ol>
- *   <li>{@code KYLINKEYSTORE_LIB} — path to the shared library file</li>
- *   <li>{@code KYLINKEYSTORE_DIR} — directory containing the shared library</li>
- *   <li>{@code target/{release,debug}[/deps]/<lib>} walking up from the
- *       working directory (in-repo development)</li>
- *   <li>the bare library name, left to JNA's loader search path</li>
- * </ol>
+ * <p>Library resolution uses only app-owned bundle paths relative to the
+ * wrapper code source, the executable and their ancestors:
+ * {@code build/<platform>/<config>/{lib,bin}}, {@code lib/}, {@code bin/} and
+ * {@code stage/core/lib}. An explicit call-site path passed to
+ * {@link #setLibraryPath(String)} is exclusive. No module-location environment
+ * variable, bare name or global system-library search path is consulted.
  *
  * <p>Secret values are returned as a redacted {@link Secret} whose
  * {@link Secret#expose()} is the only reader; {@code toString()} renders
@@ -140,8 +139,21 @@ public final class KylinKeystore {
     private static final Object LOCK = new Object();
     private static Lib lib;
     private static String loadError;
+    private static String explicitLibraryPath;
 
     private KylinKeystore() {
+    }
+
+    /**
+     * Set an exclusive call-site path to the core library. A wrong path fails
+     * with that exact path; no other location is attempted.
+     */
+    public static void setLibraryPath(String path) {
+        synchronized (LOCK) {
+            explicitLibraryPath = path;
+            lib = null;
+            loadError = null;
+        }
     }
 
     private static String libraryFileName() {
@@ -151,32 +163,73 @@ public final class KylinKeystore {
         return "libkylinkeystore.so";
     }
 
-    // The in-repo `target/` walk-up: target/{release,debug}[/deps]/<lib>.
-    private static File walkUpTarget(String start) {
-        File current = new File(start).getAbsoluteFile();
+    private static void addAncestors(File start, java.util.List<File> roots) {
+        File current = start.getAbsoluteFile();
         for (int depth = 0; depth < 8 && current != null; depth++) {
-            for (String profile : new String[] {"release", "debug"}) {
-                for (String sub : new String[] {"", "deps"}) {
-                    File dir = new File(new File(current, "target"), profile);
-                    if (!sub.isEmpty()) dir = new File(dir, sub);
-                    File candidate = new File(dir, libraryFileName());
-                    if (candidate.isFile()) return candidate;
+            if (!roots.contains(current)) roots.add(current);
+            File parent = current.getParentFile();
+            if (parent == null || parent.equals(current)) break;
+            current = parent;
+        }
+    }
+
+    private static java.util.List<File> bundleRoots() {
+        java.util.List<File> roots = new java.util.ArrayList<>();
+        try {
+            File codeSource = new File(KylinKeystore.class.getProtectionDomain()
+                    .getCodeSource().getLocation().toURI());
+            addAncestors(codeSource.isFile() ? codeSource.getParentFile() : codeSource, roots);
+        } catch (URISyntaxException ignored) {
+            // The working directory below is still an app-owned anchor.
+        }
+        addAncestors(new File(System.getProperty("user.dir", ".")), roots);
+        return roots;
+    }
+
+    private static java.util.List<File> bundleCandidates(String name) {
+        java.util.List<File> candidates = new java.util.ArrayList<>();
+        for (File root : bundleRoots()) {
+            File build = new File(root, "build");
+            File[] platforms = build.isDirectory() ? build.listFiles() : null;
+            if (platforms != null) {
+                for (File platform : platforms) {
+                    if (!platform.isDirectory()) continue;
+                    File[] configs = platform.listFiles();
+                    if (configs == null) continue;
+                    for (File config : configs) {
+                        if (!config.isDirectory()) continue;
+                        candidates.add(new File(new File(config, "lib"), name));
+                        candidates.add(new File(new File(config, "bin"), name));
+                    }
                 }
             }
-            current = current.getParentFile();
+            candidates.add(new File(new File(root, "lib"), name));
+            candidates.add(new File(new File(root, "bin"), name));
+            candidates.add(new File(new File(new File(new File(root, "stage"), "core"), "lib"), name));
         }
-        return null;
+        return candidates;
     }
 
     private static String resolvePath() {
-        String explicit = System.getenv("KYLINKEYSTORE_LIB");
-        if (explicit != null && !explicit.isEmpty()) return explicit;
         String name = libraryFileName();
-        String dir = System.getenv("KYLINKEYSTORE_DIR");
-        if (dir != null && !dir.isEmpty()) return new File(dir, name).getPath();
-        File found = walkUpTarget(System.getProperty("user.dir", "."));
-        if (found != null) return found.getPath();
-        return name; // bare name — left to JNA's loader search path
+        if (explicitLibraryPath != null && !explicitLibraryPath.isEmpty()) {
+            File explicit = new File(explicitLibraryPath).getAbsoluteFile();
+            if (!explicit.isFile()) {
+                throw new KylinKeystoreError(CODE_BACKEND_UNAVAILABLE, "load",
+                        "native module kylinkeystore-core (" + name + ") not found at explicit "
+                        + "path " + explicit + "; no fallback is attempted");
+            }
+            return explicit.getPath();
+        }
+        java.util.List<File> searched = bundleCandidates(name);
+        for (File candidate : searched) {
+            if (candidate.isFile()) return candidate.getPath();
+        }
+        throw new KylinKeystoreError(CODE_BACKEND_UNAVAILABLE, "load",
+                "native module kylinkeystore-core (" + name + ") is missing from the app-owned "
+                + "bundle. Stage it with 'python scripts/build.py build' or pass an explicit "
+                + "path to setLibraryPath; no environment or global system-library fallback "
+                + "is attempted. Searched: " + searched);
     }
 
     private static Lib require() {
@@ -185,8 +238,8 @@ public final class KylinKeystore {
             if (loadError == null) {
                 String path = resolvePath();
                 try {
-                    // An absolute path loads exactly that file; a bare name
-                    // falls through to JNA's search path.
+                    // Only an absolute app-owned path reaches this call; no
+                    // JNA search path or system-library fallback is permitted.
                     lib = Native.load(path, Lib.class);
                 } catch (Throwable failure) { // UnsatisfiedLinkError et al.
                     loadError = "load " + path + ": " + failure.getMessage();

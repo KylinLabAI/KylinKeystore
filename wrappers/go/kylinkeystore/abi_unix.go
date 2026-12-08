@@ -68,15 +68,17 @@ import (
 )
 
 // unixABI resolves the C ABI at runtime with dlopen/dlsym, so the library is
-// not a link-time dependency and KYLINKEYSTORE_LIB / KYLINKEYSTORE_DIR work on
-// Unix exactly as they do on Windows.
+// not a link-time dependency. The path comes from the app-owned bundle only.
 type unixABI struct{}
 
 // loadCgoABI is the only loader on Unix (R5: no pure-Go fallback). A
 // CGO_ENABLED=0 build excludes this file and fails closed through
-// abi_cgo_stub.go; a cgo build with a missing library reports the dlopen error.
+// abi_cgo_stub.go; a cgo build with a missing library reports the resolver error.
 func loadCgoABI() (abi, error) {
-	path := libraryPath()
+	path, err := libraryPath()
+	if err != nil {
+		return nil, err
+	}
 	cpath := C.CString(path)
 	defer C.free(unsafe.Pointer(cpath))
 	if C.ks_open(cpath) == 0 {

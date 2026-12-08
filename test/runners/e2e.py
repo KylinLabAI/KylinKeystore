@@ -5,7 +5,7 @@ This is the sibling orchestrator of ``conformance.py``: it reuses the same
 language-runner factories and the same shared fixture, then adds the cases that
 need more than one process or more than one language:
 
-    E2E-01  packaged core slice loads; a wrong KYLINKEYSTORE_LIB is fail-closed
+    E2E-01  packaged core slice loads; an explicit missing-library path fails closed
     E2E-02  backend identity
     E2E-03..E2E-10  the shared fixture, one run per registered language
     E2E-11  embedded-NUL rejection (shared fixture)
@@ -63,6 +63,7 @@ REPO_ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 
 import conformance as conf  # noqa: E402  (path-dependent import)
+from module_contract import clean_environment  # noqa: E402
 
 FIXTURES = REPO_ROOT / "test" / "fixtures" / "cases.json"
 DIST = REPO_ROOT / "build" / "dist"
@@ -177,14 +178,14 @@ def extract_slice(archive: Path) -> tuple[Path, dict]:
     return library, meta
 
 
-def resolve_library(mode: str, no_build: bool) -> tuple[Path, str]:
+def resolve_library(mode: str, no_build: bool,
+                    explicit_path: str | None = None) -> tuple[Path, str]:
     """Resolve the core library under test; return (path, provenance)."""
-    explicit = os.environ.get("KYLINKEYSTORE_LIB")
-    if explicit:
-        path = Path(explicit)
+    if explicit_path:
+        path = Path(explicit_path).resolve()
         if not path.is_file():
-            raise SystemExit("KYLINKEYSTORE_LIB does not exist: %s" % path)
-        return path, "KYLINKEYSTORE_LIB"
+            raise SystemExit("explicit core library does not exist: %s" % path)
+        return path, "--library"
 
     if mode in ("auto", "packaged"):
         archive = newest_slice()
@@ -197,12 +198,11 @@ def resolve_library(mode: str, no_build: bool) -> tuple[Path, str]:
                 "`python scripts/build.py build --platform %s --lang rust` "
                 "then `package --platform %s`" % (host_slug(), host_slug(), host_slug()))
 
-    env = os.environ.copy()
+    env = clean_environment(os.environ)
     if not no_build:
-        conf.build_core(env)
-    os.environ["KYLINKEYSTORE_LIB"] = str(conf.core_library())
-    library = conf.core_library()
-    return library, "in-process"
+        return conf.build_core(env), "app-owned-bundle"
+    library = conf.stage_bundle_library(conf.core_library())
+    return library, "app-owned-bundle"
 
 
 # -------------------------------------------------------------------------
@@ -211,10 +211,9 @@ def resolve_library(mode: str, no_build: bool) -> tuple[Path, str]:
 
 
 def python_env(library: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
-    env = os.environ.copy()
-    env["KYLINKEYSTORE_LIB"] = str(library)
+    """Build a clean child env; the library is resolved from the staged bundle."""
+    env = clean_environment(os.environ)
     env["PYTHONPATH"] = str(PYTHON_WRAPPER)
-    env.pop("KYLINKEYSTORE_DIR", None)
     if extra:
         env.update(extra)
     return env
@@ -232,11 +231,12 @@ def run_python(script: str, library: Path, extra: dict[str, str] | None = None):
 
 
 def probe_wrong_library() -> tuple[bool, str]:
-    """E2E-01: a deliberately wrong path must fail closed, not fall back."""
+    """E2E-01: an explicit missing-library path must fail closed, not fall back."""
     bogus = temp_dir("bogus") / "does-not-exist" / shared_name()
     script = (
         "import sys\n"
         "import kylinkeystore as ks\n"
+        "ks.set_library_path(%r)\n" % str(bogus) +
         "try:\n"
         "    ks.backend_name()\n"
         "except ks.KylinKeystoreError as exc:\n"
@@ -248,12 +248,12 @@ def probe_wrong_library() -> tuple[bool, str]:
     try:
         result = run_python(script, bogus)
     except subprocess.TimeoutExpired:
-        return False, "wrong-library probe timed out"
+        return False, "missing-library probe timed out"
     if result.returncode != 2:
-        return False, "exit %d (want 2) for a wrong KYLINKEYSTORE_LIB" % result.returncode
+        return False, "exit %d (want 2) for an explicit missing-library path" % result.returncode
     if "error backend_unavailable load" not in result.stdout:
-        return False, "wrong-library probe did not report backend_unavailable/load"
-    return True, "wrong KYLINKEYSTORE_LIB -> backend_unavailable(op=load), exit 2"
+        return False, "missing-library probe did not report backend_unavailable/load"
+    return True, "explicit missing-library path -> backend_unavailable(op=load), exit 2"
 
 
 def probe_invalid_utf8(library: Path, name: str) -> tuple[bool, str]:
@@ -679,7 +679,6 @@ def header_contract() -> tuple[bool, str]:
     shared_target = REPO_ROOT / "build" / host_slug() / "release" / "obj" / "cargo"
     env["CARGO_TARGET_DIR"] = str(
         shared_target if shared_target.is_dir() else temp_dir("cargo-target"))
-    env.pop("KYLINKEYSTORE_LIB", None)
     result = subprocess.run(
         ["cargo", "test", "--quiet", "-p", "kylinkeystore", "--test", "abi_header_contract"],
         cwd=str(REPO_ROOT), env=env, capture_output=True, text=True,
@@ -822,7 +821,6 @@ def go_fail_closed_no_cgo(namespace: str, run_id: str) -> tuple[str, str]:
         env["CGO_ENABLED"] = "0"
         env["GOFLAGS"] = "-mod=mod"
         env["GOPROXY"] = "off"
-        env.pop("KYLINKEYSTORE_LIB", None)
         completed = subprocess.run(
             [go, "run", "."], cwd=root, env=env,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -1102,6 +1100,9 @@ def main() -> int:
                         help="which core slice to test (default: packaged if present, else in-process)")
     parser.add_argument("--no-build", action="store_true",
                         help="do not build the core in in-process mode")
+    parser.add_argument("--library",
+                        help="explicit core library path; it is staged into the "
+                             "app-owned bundle and is exclusive")
     parser.add_argument("--case", action="append", default=[], choices=CASE_ORDER,
                         help="run only this case (repeatable)")
     parser.add_argument("--strict", action="store_true",
@@ -1128,9 +1129,13 @@ def main() -> int:
     real_os = args.real_os or os.environ.get(REAL_OS_ENV) == "1"
 
     if real_os:
-        library, provenance = resolve_library(args.mode, args.no_build)
-        env: dict[str, str] | None = os.environ.copy()
-        env["KYLINKEYSTORE_LIB"] = str(library)
+        library, provenance = resolve_library(args.mode, args.no_build, args.library)
+        # Explicit call-site paths and published packaged slices are external to
+        # the app-owned bundle; stage them before any wrapper resolves them.
+        # The auto-build debug bundle is already in its own config root.
+        if args.library or provenance.startswith("packaged:"):
+            library = conf.stage_bundle_library(library)
+        env: dict[str, str] | None = clean_environment(os.environ)
         # The Rust runner shells out to cargo; keep its output under the single
         # build root (build/ is gitignored, a stray repo-root target/ is not).
         env.setdefault(

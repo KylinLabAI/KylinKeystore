@@ -433,9 +433,9 @@ jobs:
   # ------------------------------------------------------------------
   # E2E core gate — run the shared conformance suite against the PACKAGED
   # core slice (not a freshly built one): extract the .tar.gz that will be
-  # published, point `KYLINKEYSTORE_LIB` at the extracted shared library and
-  # drive the Python conformance runner with --no-build. This is the gate
-  # that catches a slice that packages but does not LOAD.
+  # published, pass the extracted shared library as an explicit --library path
+  # and drive the Python conformance runner with --no-build. The runner stages
+  # it into the app-owned bundle; no module-location environment variable is set.
   # ------------------------------------------------------------------
   e2e-core:
     name: E2E core gate (${{ matrix.platform }})
@@ -535,10 +535,10 @@ jobs:
             sudo apt-get install -y -qq gnome-keyring dbus-x11 >/dev/null
             dbus-run-session -- bash -c '
               eval "$(echo -n "" | gnome-keyring-daemon --unlock --replace --components=secrets)"
-              KYLINKEYSTORE_LIB="'"$lib"'" python3 test/runners/conformance.py --no-build --lang "python,${{ matrix.native_lang }}"
-            '
+              python3 test/runners/conformance.py --no-build --library "$1" --lang "python,${{ matrix.native_lang }}"
+            ' _ "$lib"
           else
-            KYLINKEYSTORE_LIB="$lib" python3 test/runners/conformance.py --no-build --lang "python,${{ matrix.native_lang }}"
+            python3 test/runners/conformance.py --no-build --library "$lib" --lang "python,${{ matrix.native_lang }}"
           fi
       - name: ABI parity gate on the packaged slice (E2E-19)
         # Exactly the six C ABI symbols must be exported, and the Rust header
@@ -551,8 +551,8 @@ jobs:
           if [ "${{ runner.os }}" = "Windows" ]; then
             lib="$(cygpath -w "$PWD/$lib")"
           fi
-          KYLINKEYSTORE_LIB="$lib" python3 test/runners/e2e.py \
-            --no-build --lang python --case E2E-19 --strict --real-os
+          python3 test/runners/e2e.py \
+            --no-build --library "$lib" --lang python --case E2E-19 --strict --real-os
 
   # ------------------------------------------------------------------
   # Sample matrix (plan §6 Phase 6) — REQUIRED check: every platform×language

@@ -1,9 +1,9 @@
 // Package shared implements the desktop sample CLI contract for the Go
 // samples (`sampleWinGoTest`, `sampleLinuxGoTest`, `sampleMacGoTest`).
 //
-// Build input: the packaged core slice (loaded at run time through
-// KYLINKEYSTORE_LIB) + the Go wrapper source (`wrappers/go/kylinkeystore`),
-// never the repo's `core/src`.
+// Build input: the packaged core slice (loaded at run time from the app-owned
+// bundle) + the Go wrapper source (`wrappers/go/kylinkeystore`), never the
+// repo's `core/src`.
 //
 // CLI contract (plan §3.1/§3.2): `--self-test`, `--backend`, `--set <name>`
 // (value on stdin), `--get <name>` (size + SHA-256 only), `--delete <name>`,

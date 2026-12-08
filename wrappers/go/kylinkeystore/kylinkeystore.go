@@ -5,19 +5,17 @@
 // string. Secret values are returned as a redacted *Secret whose Expose method
 // is the only reader.
 //
-// Library resolution (first match wins):
-//
-//  1. KYLINKEYSTORE_LIB — path to the shared library file.
-//  2. KYLINKEYSTORE_DIR — directory containing the shared library.
-//  3. target/{release,debug}[/deps]/<lib> found by walking up from the current
-//     working directory or the executable's directory (in-repo development).
-//  4. The bare library name, left to the OS loader search path.
+// Library resolution uses only app-owned bundle paths relative to the
+// executable, the wrapper source and their ancestors:
+// build/<platform>/<config>/{lib,bin}, lib/, bin/ and stage/core/lib.
+// No module-location environment variable, bare name or global system-library
+// search path is consulted.
 //
 // The package has no pure-Go fallback (R5 decision, wrappers/README.md). A
 // CGO_ENABLED=0 build, or a cgo build whose shared library cannot be loaded,
 // fails closed: every call reports backend_unavailable (operation "load") with
-// the resolver's message. Build with CGO_ENABLED=1 and point
-// KYLINKEYSTORE_LIB / KYLINKEYSTORE_DIR at the platform core slice.
+// the resolver's message. Build with CGO_ENABLED=1 and stage the platform core
+// slice into the app-owned bundle.
 package kylinkeystore
 
 import (
