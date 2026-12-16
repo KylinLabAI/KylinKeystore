@@ -201,7 +201,9 @@ steps:
       # HARD-FAILS when it is absent. Idempotent: /tmp survives between workflows
       # on the local backend, so a stale checkout is removed first.
       - rm -rf "$KYLINARTIFACTS_DIR"
-      - git clone --depth 1 --branch "$KYLINARTIFACTS_VERSION" https://gitee.com/KylinLab/KylinArtifacts.git "$KYLINARTIFACTS_DIR"
+      # The GIT_CONFIG_* rewrite above is preserved by the wrapper; no global
+      # credential helper is added and no private-mirror opt-out is needed.
+      - python3 scripts/with_git_env.py git clone --depth 1 --branch "$KYLINARTIFACTS_VERSION" https://gitee.com/KylinLab/KylinArtifacts.git "$KYLINARTIFACTS_DIR"
       # kyart publish needs a GitHub token for the store's mirror-release assets.
       - export GITHUB_TOKEN="$GH_CI_PUBLIC_TOKEN"
       # thin caller: the script owns publish + release type (derived from -rcN);

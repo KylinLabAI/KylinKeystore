@@ -425,17 +425,20 @@ jobs:
           echo "--- release notes ---"
           cat "${RUNNER_TEMP}/release-notes.md"
 
-      - name: Checkout KylinArtifacts tooling (kyart CLI)
+      - name: Checkout KylinArtifacts tooling outside the worktree
         # Cloned OUTSIDE the source worktree ($RUNNER_TEMP) so it never pollutes
         # build/dist/ (whose contents `publish` iterates) nor the git status.
-        # Authenticated: KylinLabAI/KylinArtifacts is private (anonymous HTTPS
-        # returns 404), so the PAT must ride the clone URL — `git` does not read
-        # $GH_TOKEN on its own. Works for public repos too, so no visibility fork.
+        # This private checkout genuinely needs the `gh auth setup-git` helper,
+        # so this step alone opts out of the empty-helper reset. The token never
+        # enters argv or the repository: gh writes it to the runner credential
+        # store and the wrapper keeps that static helper intact.
         run: |
           echo "KYLINARTIFACTS_DIR=${RUNNER_TEMP}/KylinArtifacts" >> "$GITHUB_ENV"
-          git clone --depth 1 --branch "${KYLINARTIFACTS_VERSION}" \
-            "https://x-access-token:${GH_TOKEN}@github.com/${KYLINARTIFACTS_REPO}.git" "${RUNNER_TEMP}/KylinArtifacts"
+          gh auth setup-git
+          python3 scripts/with_git_env.py git clone --depth 1 --branch "${KYLINARTIFACTS_VERSION}" \
+            "https://github.com/${KYLINARTIFACTS_REPO}.git" "${RUNNER_TEMP}/KylinArtifacts"
         env:
+          KYLIN_ALLOW_GUI_CRED: '1'
           KYLINARTIFACTS_VERSION: ${{ vars.KYLINARTIFACTS_VERSION || 'master' }}
           KYLINARTIFACTS_REPO: ${{ vars.KYLINARTIFACTS_REPO || 'KylinLabAI/KylinArtifacts' }}
 
@@ -460,6 +463,18 @@ jobs:
             --notes-file "${RUNNER_TEMP}/release-notes.md" \
             --strict
         env:
+          # `runner.temp` is only available in step context; pin the system temp
+          # here so the sanitized KyArt failure log lands under the uploaded path.
+          TMPDIR: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
           KYLINARTIFACTS_VERSION: ${{ vars.KYLINARTIFACTS_VERSION || 'master' }}
+      - name: Upload sanitized bootstrap failure log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kylinkeystore-release-bootstrap-log
+          path: ${{ runner.temp }}/KylinKeystore/bootstrap-logs/*.log
+          if-no-files-found: ignore
       - name: Done
         run: echo "✓ KylinArtifacts central store updated."

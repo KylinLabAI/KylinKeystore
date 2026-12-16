@@ -20,7 +20,7 @@ deliberately omitted suites.
 
 | Suite | Covers | Runner |
 |-------|--------|--------|
-| `test/unit/` | offline contract tests for the E2E case set, canonical JSON and byte-identical comparison | `python3 scripts/build.py test` (discovery owned by the build entry) |
+| `test/unit/` | offline contract tests for the E2E case set, canonical JSON, byte-identical comparison and the TODO-027 hermetic bootstrap gate (`test/unit/test_non_interactive_git_env.py`) | `python3 scripts/build.py test` (discovery owned by the build entry; the hermetic gate is mandatory) |
 | `test/integration/` | build-entry wiring: `--e2e` placement and thin CI orchestration | same |
 | `test/e2e/` | **strict external consumer** of published bytes; 11-app / 6-platform N+M matrix | `python3 scripts/build.py test --e2e --strict` |
 | `test/runners/` | in-repo smoke + cross-language conformance + the retired plan's E2E-01…23 harness | `test/runners/conformance.py`, `test/runners/e2e.py` |

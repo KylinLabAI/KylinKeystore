@@ -64,7 +64,7 @@ jobs:
     env:
       VERSION: ${{ inputs.version }}
       # Provisioned by the CI environment (TODO-004 Scope -> OUT). run.py's
-      # preflight fails closed when scripts/kyart.py cannot be resolved.
+      # resolver is needed only when readiness says restore; a ready tree skips it.
       KYLINARTIFACTS_DIR: ${{ vars.KYLINARTIFACTS_DIR }}
     steps:
       - uses: actions/checkout@v4
@@ -72,6 +72,12 @@ jobs:
         shell: bash
         run: echo "KYLINKEYSTORE_E2E_RESULTS=${RUNNER_TEMP}/kylinkeystore/e2e-results" >> "$GITHUB_ENV"
       - name: Candidate full matrix against published bytes
+        # `runner.temp` is only valid in step context; the restore path writes
+        # its sanitized failure log under this pinned system temp folder.
+        env:
+          TMPDIR: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         shell: bash
         run: python scripts/build.py test --e2e --version "$VERSION" --platform "${{ matrix.platform }}" --strict
       - name: Collect failure artifacts
@@ -82,6 +88,7 @@ jobs:
           if-no-files-found: ignore
           path: |
             ${{ runner.temp }}/kylinkeystore/e2e-results/**
+            ${{ runner.temp }}/KylinKeystore/e2e-logs/kyart-install.log
             build/**/*.log
 
   nightly-real-device:
@@ -99,6 +106,10 @@ jobs:
         shell: bash
         run: echo "KYLINKEYSTORE_E2E_RESULTS=${RUNNER_TEMP}/kylinkeystore/e2e-results" >> "$GITHUB_ENV"
       - name: Nightly real-device and dual-architecture matrix
+        env:
+          TMPDIR: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         shell: bash
         run: python scripts/build.py test --e2e --strict
       - name: Collect failure artifacts
@@ -109,6 +120,7 @@ jobs:
           if-no-files-found: ignore
           path: |
             ${{ runner.temp }}/kylinkeystore/e2e-results/**
+            ${{ runner.temp }}/KylinKeystore/e2e-logs/kyart-install.log
             build/**/*.log
 
   official-bytes-smoke:
@@ -122,6 +134,10 @@ jobs:
         shell: bash
         run: echo "KYLINKEYSTORE_E2E_RESULTS=${RUNNER_TEMP}/kylinkeystore/e2e-results" >> "$GITHUB_ENV"
       - name: Official-bytes smoke on the delivered arm64 slice
+        env:
+          TMPDIR: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         shell: bash
         run: python scripts/build.py test --e2e --platform darwin-arm64 --strict
       - name: Collect failure artifacts
@@ -132,4 +148,5 @@ jobs:
           if-no-files-found: ignore
           path: |
             ${{ runner.temp }}/kylinkeystore/e2e-results/**
+            ${{ runner.temp }}/KylinKeystore/e2e-logs/kyart-install.log
             build/**/*.log

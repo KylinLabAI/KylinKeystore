@@ -1,6 +1,24 @@
 {
   "product": "kylinkeystore",
   "version": "v0.1.0",
+  "schema_version": "1.0.0",
+  "dependencies": [
+    {
+      "product": "kylinkeystore",
+      "version": "v0.1.0",
+      "languages": [
+        "cplusplus",
+        "dart",
+        "go",
+        "java",
+        "js",
+        "jslite",
+        "kotlin",
+        "python",
+        "swift"
+      ]
+    }
+  ],
   "langs": [
     "cpp",
     "rust",
