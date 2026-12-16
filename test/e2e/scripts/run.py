@@ -16,14 +16,31 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = ROOT.parents[1]
 TOOLS = Path(__file__).resolve().parents[2] / "tools"
+SCRIPTS = REPO_ROOT / "scripts"
 sys.path.insert(0, str(TOOLS))
+sys.path.insert(0, str(SCRIPTS))
 from canonical_json import canonical_bytes, read_json, write_canonical  # noqa: E402
+from with_git_env import (  # noqa: E402 — TODO-027 scoped non-interactive bootstrap
+    ContractError,
+    LOCK_NAME,
+    MANIFEST_NAME,
+    dependency_action as _dependency_action,
+    dependency_readiness as _dependency_readiness,
+    host_native,
+    non_interactive_git_env,
+    redact_process_output,
+)
 
 EXIT_OK = 0
 EXIT_FUNCTIONAL = 1
 EXIT_ENVIRONMENT = 2
 VERSION_RE = re.compile(r"^v\d+(?:\.\d+)*(?:-rc\d+)?$")
+LOCK_LABEL = "test/e2e/kylinartifacts.lock"
+MANIFEST = ROOT / MANIFEST_NAME
+LOCK = ROOT / LOCK_NAME
+HOST_PLATFORM = host_native()
 
 
 def default_results_dir():
@@ -122,6 +139,94 @@ def preflight_published_bytes():
         "consumes published bytes only, never core/ wrappers/ build/ or -dev links")
 
 
+def dependency_readiness(suite=ROOT, host_platform=HOST_PLATFORM, store=None,
+                         repo_root=REPO_ROOT):
+    """(ready, reason) — prove the committed E2E lock from local bytes only."""
+    suite = Path(suite)
+    return _dependency_readiness(
+        manifest_path=suite / MANIFEST_NAME,
+        lock_path=suite / LOCK_NAME,
+        host=host_platform, store=store, repo_root=repo_root)
+
+
+def dependency_action(force_install=False, skip_install=False, suite=ROOT,
+                      host_platform=HOST_PLATFORM, store=None, repo_root=REPO_ROOT):
+    """(action, reason) — fail closed on conflict; skip only on explicit/proven ready."""
+    suite = Path(suite)
+    return _dependency_action(
+        force_install, skip_install,
+        manifest_path=suite / MANIFEST_NAME,
+        lock_path=suite / LOCK_NAME,
+        host=host_platform, store=store, repo_root=repo_root)
+
+
+def kyart_command():
+    """Resolve a KyArt CLI without ever embedding a token in argv."""
+    cli = find_resolver()
+    if cli is None:
+        return None
+    return [sys.executable, str(cli)] if str(cli).endswith(".py") else [str(cli)]
+
+
+def install_env(allow_gui_cred=None):
+    """Scoped child environment for the one restore subprocess we actually run."""
+    return non_interactive_git_env(allow_gui_cred=allow_gui_cred)
+
+
+def _failure_log_path():
+    return (Path(tempfile.gettempdir()) / "KylinKeystore" / "e2e-logs"
+            / "kyart-install.log")
+
+
+def _annotate_failure(path, decision, reason, detail, returncode):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    allow_gui = os.environ.get("KYLIN_ALLOW_GUI_CRED") == "1"
+    credential = ("gui_cred_helper=opt-out (KYLIN_ALLOW_GUI_CRED=1; only static "
+                  "empty helpers removed)" if allow_gui else
+                  "gui_cred_helper=disabled (empty credential.helper)")
+    path.write_text(
+        "[decision] action=%s reason=%s\n[credential] %s\n"
+        "[command] kyart install --frozen\n[diagnostic] %s\n[outcome] exit=%s\n"
+        % (decision, reason, credential, detail or "no diagnostic", returncode),
+        encoding="utf-8")
+
+
+def restore_published_bytes(version, strict, reason):
+    """Restore from the committed lock with a scoped, non-interactive Git layer."""
+    command = kyart_command()
+    if command is None:
+        raise EnvironmentError(
+            "published-bytes resolver unavailable: point KYLINARTIFACTS_DIR at a "
+            "KylinArtifacts checkout exposing scripts/kyart.py (or set "
+            "KYLIN_OPC_DIR / provision the cache / put kyart on PATH). `test --e2e` "
+            "consumes published bytes only, never core/ wrappers/ build/ or -dev links")
+    allow_gui = os.environ.get("KYLIN_ALLOW_GUI_CRED") == "1"
+    credential = ("gui_cred_helper=opt-out (KYLIN_ALLOW_GUI_CRED=1; only static "
+                  "empty helpers removed)" if allow_gui else
+                  "gui_cred_helper=disabled (empty credential.helper)")
+    print("==> restoring from %s with kyart install --frozen (%s; strict=%s)"
+          % (LOCK_LABEL, reason, strict))
+    print("==> %s; GIT_TERMINAL_PROMPT=0" % credential)
+    proc = subprocess.run(command + ["install", "--frozen"], cwd=str(ROOT),
+                          check=False, env=install_env(allow_gui),
+                          capture_output=True, text=True, errors="replace")
+    safe_output = redact_process_output(proc.stdout or "", limit=1000000)
+    detail = redact_process_output(proc.stderr or "", limit=1000000)
+    failure_log = _failure_log_path()
+    if proc.returncode != 0:
+        _annotate_failure(failure_log, "install", reason,
+                          detail or safe_output, proc.returncode)
+    if safe_output:
+        sys.stdout.write(safe_output)
+        sys.stdout.flush()
+    if proc.returncode != 0:
+        raise ContractError(
+            "kyart install --frozen failed (exit %d); sanitized failure log: %s"
+            % (proc.returncode, failure_log))
+    return proc.returncode
+
+
 def build_only(apps, lock, strict):
     """Validate the declaration, lock and every selected cell without running anything."""
     for a in apps:
@@ -200,7 +305,7 @@ def run_app(app, args, decl):
     return EXIT_OK if proc.returncode == EXIT_OK else EXIT_FUNCTIONAL
 
 
-def main():
+def main(argv=None):
     p = argparse.ArgumentParser(description="KylinKeystore E2E internal run helper")
     p.add_argument("--build-only", action="store_true",
                    help="validate declaration, lock and selected cells; do not run apps")
@@ -211,9 +316,18 @@ def main():
     p.add_argument("--strict", action="store_true", help="missing cell is a hard failure")
     p.add_argument("--negative-missing-lib", action="store_true",
                    help="C08 no-fallback mode: a hard native load error is the expected outcome")
+    p.add_argument("--force-install", action="store_true",
+                   help="restore published bytes even when the lock proof says ready")
+    p.add_argument("--skip-install", action="store_true",
+                   help="hard no-restore override (no readiness gate)")
     p.add_argument("--results-dir", default=str(default_results_dir()),
                    help="collected results (system temp folder by default)")
-    args = p.parse_args()
+    args = p.parse_args(argv)
+
+    if args.force_install and args.skip_install:
+        print("Error: --force-install and --skip-install are mutually exclusive",
+              file=sys.stderr)
+        return EXIT_ENVIRONMENT
 
     try:
         decl, lock = validate_declaration()
@@ -232,12 +346,28 @@ def main():
     if args.build_only:
         return build_only(apps, lock, args.strict)
 
+    # The readiness decision runs before any KyArt or Git process is resolved.
+    # A ready tree skips restore entirely; an unproven tree restores through the
+    # scoped non-interactive environment and fails closed on bad credentials.
     try:
-        resolver = preflight_published_bytes()
-    except EnvironmentError as exc:
+        action, reason = dependency_action(args.force_install, args.skip_install)
+    except ContractError as exc:
         print("Error: %s" % exc, file=sys.stderr)
         return EXIT_ENVIRONMENT
-    print("  published-bytes resolver: %s" % resolver.name)
+    if action == "skip":
+        if args.skip_install:
+            print("==> --skip-install: kyart install skipped by explicit override "
+                  "(no readiness gate)")
+        else:
+            print("==> deps already satisfy %s; skip kyart install (%s)"
+                  % (LOCK_LABEL, reason))
+    else:
+        try:
+            restore_published_bytes(args.version or decl["version"], args.strict,
+                                    reason)
+        except (ContractError, EnvironmentError) as exc:
+            print("Error: %s" % exc, file=sys.stderr)
+            return EXIT_ENVIRONMENT
 
     outcome = EXIT_OK
     for app in apps:

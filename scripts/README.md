@@ -290,6 +290,32 @@ for the KylinArtifacts CLI is the explicit `--kylinartifacts-dir`, then env `KYL
 > clone of the real repo) is used instead. Point the flag at a directory whose `scripts/kyart.py`
 > really is a stub, and unset `KYLINARTIFACTS_DIR` when proving the run offline.
 
+## Non-interactive dependency bootstrap (TODO-027)
+
+`build`, `test`, `deps`, `publish`, `scripts/pull-kylinkeystore.py` and the
+`test/e2e/scripts/run.py` restore path share one process-scoped contract:
+`scripts/with_git_env.py` appends `credential.helper=""` at the next free
+`GIT_CONFIG_*` index and sets `GIT_TERMINAL_PROMPT=0`. Existing config pairs —
+including `url.*.insteadOf` token rewrites — are preserved verbatim. KyArt and
+tooling-clone children run through that env; KyArt output is captured, replayed
+only after redaction, and a failing call writes a sanitized diagnostic to the
+system temp folder (never into the repo).
+
+Local readiness is proven before any KyArt or Git process is resolved: a
+committed manifest/lock must agree with the `.kyart-store.json` index, sha,
+real slot bytes and vendor-link provenance. A proven tree prints an explicit
+`==> deps already satisfy ...; skip kyart install` decision and makes no KyArt
+or Git invocation; a cold or mismatched tree restores. `--force-install`
+restores even when ready, `--skip-install` is a hard no-restore override, and
+the two flags together fail closed. `KYLIN_ALLOW_GUI_CRED=1` is the private-mirror
+opt-out and removes only the static empty helper; it is set only on CI steps that
+genuinely need `gh auth setup-git`. No global Git helper is added by this work.
+
+See the shared
+[non-interactive dependency bootstrap best practice](../../../../KylinLab.OPC/KylinLab.OPC.Engineering/best_practice/non-interactive-dependency-bootstrap-keychain-popups.md)
+for the cross-repo contract. The link is contract-level: a CI clone of this repo
+does not require the sibling Engineering checkout to exist.
+
 ## `--strict` two-tier semantics (ScriptContract §3.4)
 
 | Mode | When toolchain missing | Usage |

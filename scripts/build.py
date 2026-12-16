@@ -46,6 +46,13 @@ import zipfile
 from pathlib import Path
 
 from module_contract import clean_environment, native_file, validate_contract
+from with_git_env import (  # noqa: E402 — TODO-027 scoped non-interactive bootstrap
+    ContractError,
+    KYART_SUBCOMMANDS,
+    dependency_action,
+    non_interactive_git_env,
+    redact_process_output,
+)
 
 validate_contract()
 
@@ -107,6 +114,12 @@ def store_slot(staged_product, language, platform_slug):
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BUILD_ROOT = REPO_ROOT / "build"
 CACHE_ROOT = BUILD_ROOT / ".cache"
+# TODO-027: the root declaration/lock is optional for this SDK repo. When it is
+# absent the tree is vacuously ready; when present it must pass the shared
+# lock-verified proof before any KyArt or Git process is resolved.
+ROOT_MANIFEST = REPO_ROOT / "kylinartifacts.json"
+ROOT_LOCK = REPO_ROOT / "kylinartifacts.lock"
+LOCK_LABEL = "kylinkeystore kylinartifacts.lock"
 # OutputFolder §0 / Engine §2 / app-ci-workflow-creator SKILL.md: SINGLE delivery-staging
 # root = `build/dist/`. Per-platform build intermediates land under
 # `build/<platform>/<config>/` ({bin,lib,pkg,stage,obj,...}); `package` then collects the
@@ -485,6 +498,25 @@ def rmtree(path):
         log("  removed " + str(path))
 
 
+def _is_kyart_call(argv):
+    """True for the artifact-CLI subcommands that may refresh tooling with Git."""
+    tokens = [os.fspath(part) for part in argv]
+    if not tokens:
+        return False
+    first = os.path.basename(tokens[0])
+    is_kyart = (first in ("kyart", "kyart.py")
+                or any(token.endswith("kyart.py") for token in tokens))
+    return is_kyart and any(token in KYART_SUBCOMMANDS for token in tokens)
+
+
+def _kyart_log_path(subcommand):
+    """System-temp location for a sanitized KyArt failure artifact (never repo-local)."""
+    path = (Path(tempfile.gettempdir()) / "KylinKeystore" / "bootstrap-logs"
+            / ("kyart-%s.log" % subcommand))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def run(cmd, cwd=None, check=True, env=None, display=None):
     """Execute a command and stream its output. Command strings are written only in this script; YAML never inlines them.
 
@@ -497,11 +529,15 @@ def run(cmd, cwd=None, check=True, env=None, display=None):
 
     `display` is the LOG-ONLY form of `cmd`, used when one argument is bulk text
     (the release note attached by `publish`). It never changes what is executed.
+    KyArt calls additionally get a process-scoped empty Git credential helper,
+    captured output, redacted replay and a system-temp failure artifact.
     """
+    shown_in = display if display is not None else cmd
     if DRY_RUN:
-        log("  [dry-run] would run: " + " ".join(display if display is not None else cmd))
+        log("  [dry-run] would run: " + " ".join(str(part) for part in shown_in))
         return 0
     argv = list(cmd)
+    kyart_call = _is_kyart_call(argv)
     # Resolve the executable (Windows: npm/npx are .cmd wrappers; subprocess
     # won't append the extension without a shell). An unresolvable token is a
     # missing-toolchain condition — report it as such instead of letting
@@ -513,10 +549,33 @@ def run(cmd, cwd=None, check=True, env=None, display=None):
     argv[0] = exe
     # Every child process starts from a clean module environment. Toolchain
     # redirections still work because only module-location variables are removed.
-    child_env = clean_environment(os.environ)
+    merged = clean_environment(dict(os.environ))
     if env:
-        child_env.update({str(k): str(v) for k, v in env.items()})
-    log("  $ " + " ".join(display if display is not None else argv))
+        merged.update({str(k): str(v) for k, v in env.items()})
+    child_env = non_interactive_git_env(merged) if kyart_call else merged
+    shown = [str(part) for part in (display if display is not None else argv)]
+    shown_text = redact_process_output(" ".join(shown)) if kyart_call else " ".join(shown)
+    log("  $ " + shown_text)
+    if kyart_call:
+        result = subprocess.run(argv, cwd=str(cwd) if cwd else None,
+                                env=child_env, check=False, capture_output=True,
+                                text=True, errors="replace")
+        subcommand = next((part for part in argv if part in KYART_SUBCOMMANDS), "command")
+        output = "\n".join(part for part in (result.stdout, result.stderr) if part)
+        safe_output = redact_process_output(output, limit=1000000)
+        failure_log = None
+        if result.returncode != 0:
+            failure_log = _kyart_log_path(subcommand)
+            failure_log.write_text(
+                "%s\nexit=%d\n%s\n" % (shown_text, result.returncode, safe_output),
+                encoding="utf-8")
+        if safe_output:
+            sys.stdout.write(safe_output)
+            sys.stdout.flush()
+        if check and result.returncode != 0:
+            fail("command failed with exit code %d: %s (sanitized diagnostic: %s)"
+                 % (result.returncode, shown_text, failure_log))
+        return result.returncode
     result = subprocess.run(argv, cwd=str(cwd) if cwd else None,
                             env=child_env, check=False)
     if check and result.returncode != 0:
@@ -1740,6 +1799,10 @@ def run_e2e(args, build_only):
         selector += ["--strict"]
     if negative:
         selector += ["--negative-missing-lib"]
+    if getattr(args, "force_install", False):
+        selector += ["--force-install"]
+    if getattr(args, "skip_install", False):
+        selector += ["--skip-install"]
     py = sys.executable
     runner = e2e / "scripts" / "run.py"
     comparator = e2e / "scripts" / "compare.py"
@@ -1770,8 +1833,62 @@ def run_e2e(args, build_only):
     return 0
 
 
+def root_readiness_kwargs():
+    """Local-only proof inputs for the optional root KylinArtifacts closure."""
+    return {
+        "manifest_path": ROOT_MANIFEST,
+        "lock_path": ROOT_LOCK,
+        "repo_root": REPO_ROOT,
+    }
+
+
+def restore_declared_dependencies(force_install=False, skip_install=False, strict=False,
+                                  explicit_dir=None, dry_run=None):
+    """Apply the ready-skip/restore decision before resolving KyArt or Git."""
+    if dry_run is None:
+        dry_run = DRY_RUN
+    try:
+        action, reason = dependency_action(force_install, skip_install,
+                                           **root_readiness_kwargs())
+    except ContractError as exc:
+        fail(str(exc))
+    if action == "skip":
+        if skip_install:
+            log("==> --skip-install: kyart install skipped by explicit override "
+                "(no readiness gate)")
+        else:
+            log("==> deps already satisfy %s; skip kyart install (%s)"
+                % (LOCK_LABEL, reason))
+        return 0
+    if dry_run:
+        log("  [dry-run] would restore %s with kyart install --frozen (%s)"
+            % (LOCK_LABEL, reason))
+        return 0
+    log("==> restoring from %s with kyart install --frozen (%s)" % (LOCK_LABEL, reason))
+    ka_dir, kyart = kyart_cli(explicit_dir)
+    if kyart is None:
+        fail("KylinArtifacts CLI (scripts/kyart.py) not found -- set KYLINARTIFACTS_DIR "
+             "or KYLIN_OPC_DIR (Engine term mapping table); `kyart` is not a "
+             "package-manager install")
+    cmd = [sys.executable, str(kyart), "install", "--frozen"]
+    if strict:
+        cmd.append("--strict")
+    return run(cmd, cwd=str(REPO_ROOT))
+
+
+def run_hermetic_unit_gate():
+    """Wire the committed hermetic script-level unit tests into the single test entry."""
+    test = REPO_ROOT / "test" / "unit" / "test_non_interactive_git_env.py"
+    if not test.is_file():
+        fail("missing committed hermetic unit gate: %s" % test)
+    return run([sys.executable, str(test)], cwd=str(REPO_ROOT))
+
+
 def cmd_build(args):
     """ScriptContract §2.1: by default build only the host platform; artifacts land in build/<p>/<c>/."""
+    restore_declared_dependencies(getattr(args, "force_install", False),
+                                  getattr(args, "skip_install", False),
+                                  getattr(args, "strict", False))
     # `publish` reuses this handler when build/dist is empty and its parser has
     # no --e2e option, so the attribute must be optional (P1 review regression).
     if getattr(args, "e2e", False):
@@ -1844,6 +1961,10 @@ def _python_contract_suites(strict):
 
 def cmd_test(args):
     """ScriptContract §2.2: per-language smoke + cross-language conformance (mandatory CI gate)."""
+    run_hermetic_unit_gate()
+    restore_declared_dependencies(getattr(args, "force_install", False),
+                                  getattr(args, "skip_install", False),
+                                  getattr(args, "strict", False))
     if getattr(args, "e2e", False):
         # E2E needs published bytes and runs after a publish as its own stage;
         # it must never be folded into the offline `test --lang all` PR gate.
@@ -1868,6 +1989,33 @@ def cmd_test(args):
     _conformance(langs, root, platform_slug, args.config, args.strict)
     _python_contract_suites(args.strict)
     return 0
+
+
+def deps(force_install=False, skip_install=False, strict=False, explicit_dir=None):
+    """Restore the declared closure only when local lock proof says so.
+
+    A proven-ready tree is skipped before any KyArt CLI or Git process is
+    resolved; `--force-install` overrides readiness, `--skip-install` is a hard
+    no-restore override, and the conflicting pair fails closed.
+    """
+    if force_install and skip_install:
+        raise ContractError("--force-install and --skip-install are mutually exclusive")
+    if DRY_RUN:
+        log("deps %s (dry-run: lock-verified decision, no KyArt/Git invocation%s)"
+            % (PRODUCT, " --strict" if strict else ""))
+    return restore_declared_dependencies(
+        force_install, skip_install, strict, explicit_dir=explicit_dir)
+
+
+def cmd_deps(args):
+    """Argparse adapter for `deps`."""
+    try:
+        return deps(getattr(args, "force_install", False),
+                    getattr(args, "skip_install", False),
+                    getattr(args, "strict", False),
+                    explicit_dir=getattr(args, "kylinartifacts_dir", None))
+    except ContractError as exc:
+        fail(str(exc))
 
 
 def cmd_clean(args):
@@ -2242,9 +2390,10 @@ def provision_kyart():
     result = subprocess.run(
         ["git", "clone", "--depth", "1", "--branch", KYLINARTIFACTS_VERSION,
          KYLINARTIFACTS_REPO, str(dest)],
-        capture_output=True, text=True, check=False)
+        capture_output=True, text=True, errors="replace", check=False,
+        env=non_interactive_git_env())
     if result.returncode != 0:
-        log("  git clone failed: " + (result.stderr or "").strip())
+        log("  git clone failed: " + redact_process_output(result.stderr or "").strip())
         return None
     return dest if cli.is_file() else None
 
@@ -2661,6 +2810,10 @@ def add_common(parser):
     parser.add_argument("--no-sdk", action="store_true",
                         help="skip SDK consumption (threaded to the SDK step; a repo that "
                              "imports KylinSDK honors it)")
+    parser.add_argument("--force-install", action="store_true",
+                        help="restore dependencies even when the local lock proof says ready")
+    parser.add_argument("--skip-install", action="store_true",
+                        help="hard no-restore override (no readiness gate)")
 
 
 
@@ -2901,6 +3054,10 @@ def main():
     add_common(p_build)
     p_test = subparsers.add_parser("test", help="smoke + conformance (ScriptContract §2.2)")
     add_common(p_test)
+    p_deps = subparsers.add_parser("deps", help="lock-verified dependency restore (optional)")
+    add_common(p_deps)
+    p_deps.add_argument("--kylinartifacts-dir", default=None, metavar="DIR",
+                        help="explicit path to the KylinArtifacts checkout (scripts/kyart.py)")
     # sdk-e2e-sample-app-matrix.md §7.1: --e2e is an OPTION of the existing
     # build/test subcommands, never a new subcommand or a second entry point.
     for p_e2e in (p_build, p_test):
@@ -2944,6 +3101,8 @@ def main():
     p_dev.add_argument("--no-services", action="store_true",
                        help="do not start DEV_PLAN services (an already-running service is reused)")
     args = parser.parse_args()
+    if getattr(args, "force_install", False) and getattr(args, "skip_install", False):
+        fail("--force-install and --skip-install are mutually exclusive")
     global DRY_RUN
     DRY_RUN = args.dry_run
     if not args.command:
@@ -2952,6 +3111,7 @@ def main():
     handlers = {
         "build": cmd_build,
         "test": cmd_test,
+        "deps": cmd_deps,
 
         "dev": cmd_dev,
 

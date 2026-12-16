@@ -26,8 +26,9 @@ consumer projects and their published-byte runs remain open work.
 
 This subtree is the top layer of the test pyramid and is designed to be a
 **strict external consumer**: it declares only the SDK itself with a pinned
-version, and its helpers refuse to run when the published-bytes resolver
-(`kyart install --frozen`) is unavailable. The actual resolution/verification is
+version, and its helpers fail closed only when readiness decides a restore is
+needed and the published-bytes resolver (`kyart install --frozen`) is missing;
+a ready tree never resolves KyArt or Git. The actual resolution/verification is
 delegated to that store CLI at CI time — it is **not** reimplemented here and no
 local `/core`, `wrappers/`, `build/` or `vendor/` bytes are ever accepted as
 evidence. `examples/samples/` stays as-is: those 25 directories are developer
@@ -125,8 +126,24 @@ Per `sdk-e2e-sample-app-matrix.md` §4, every omission is written down here:
 
 - **Declaration + lock.** `kylinartifacts.json` pins the default version; the
   committed lock lists every allowed `-rcN` / official version, is authoritative
-  and `install --frozen` fails on drift. `auto` is never committed as a platform,
-  and `run.py` refuses a run when the published-bytes resolver is unavailable.
+  and `install --frozen` fails on drift. `auto` is never committed as a platform.
+  The resolver is needed only when readiness says restore; a ready tree skips
+  KyArt/Git resolution entirely.
+- **Lock-verified readiness (TODO-027).** `run.py` proves the committed lock
+  from local bytes before starting any restore: host proof, store index, sha,
+  real slot bytes (index files never count), vendor-link provenance and the
+  declared `proof_slot` must all agree. A proven tree prints an explicit
+  `skip kyart install` decision and makes no KyArt or Git invocation; an
+  unproven tree restores with a process-scoped empty Git credential helper and
+  sanitized failure logging. `--force-install` restores anyway, `--skip-install`
+  is a hard override, and the conflicting pair fails closed. A private mirror
+  that genuinely needs a configured helper may set `KYLIN_ALLOW_GUI_CRED=1`;
+  that opt-out only removes static empty helpers. See the
+  [non-interactive dependency bootstrap best practice](../../../../../KylinLab.OPC/KylinLab.OPC.Engineering/best_practice/non-interactive-dependency-bootstrap-keychain-popups.md)
+  for the shared contract; the link is contract-level and need not exist on CI.
+- **Read-only build validation.** `build --e2e` still validates only the
+  declaration, lock, matrix and selection; it never restores published bytes,
+  so a contract check cannot start Git.
 - **Cases.** One shared deterministic set of 9 basic cases (`C01`–`C09`) with
   reviewed fixed golden literals: 8 normal cases in `golden/v1.json` plus C08 in
   its own `golden/negative-v1.json`. `cases/README.md` maps each to the public

@@ -116,7 +116,9 @@ steps:
       # KylinArtifacts CLI lives inside the tooling checkout. /tmp survives
       # between local-backend runs, so drop a stale checkout first.
       - rm -rf "$KYLINARTIFACTS_DIR"
-      - git clone --depth 1 "$KYLIN_ARTIFACTS_REPO" "$KYLINARTIFACTS_DIR"
+      # The GIT_CONFIG_* rewrite above is preserved by the wrapper; no global
+      # credential helper is added and no private-mirror opt-out is needed.
+      - python3 scripts/with_git_env.py git clone --depth 1 "$KYLIN_ARTIFACTS_REPO" "$KYLINARTIFACTS_DIR"
       # kyart's transport reads GITHUB_TOKEN for the store mirror assets.
       - export GITHUB_TOKEN="$GH_CI_PUBLIC_TOKEN"
       # The only publishing endpoint. build.py derives release-type from the

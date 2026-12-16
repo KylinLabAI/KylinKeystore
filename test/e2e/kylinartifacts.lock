@@ -7,6 +7,175 @@
     "v0.1.0-rc1"
   ],
   "resolution": "frozen",
+  "schema_version": "2.0.0",
+  "resolved": [
+    {
+      "filename": "kylinkeystore-v0.1.0-darwin-x64.tar.gz",
+      "platform": "darwin-x64",
+      "layer": "core",
+      "sha256": "e00ef24f4bcafe6e593b91bf66617313a27e3d44dfc1355b14cda561324b3b48"
+    },
+    {
+      "filename": "kylinkeystore-v0.1.0-darwin-arm64.tar.gz",
+      "platform": "darwin-arm64",
+      "layer": "core",
+      "sha256": "467dbfe8f207c9008c8a6e7fbb779a1d6ed96ce2efe752d73cf30b86c20fabe3"
+    },
+    {
+      "filename": "kylinkeystore-v0.1.0-linux-x64.tar.gz",
+      "platform": "linux-x64",
+      "layer": "core",
+      "sha256": "0a518821b9327ab5c111ef62909f7dc5507e6c577351a362fc13dc7d6738ba26"
+    },
+    {
+      "filename": "kylinkeystore-v0.1.0-windows-x64.tar.gz",
+      "platform": "windows-x64",
+      "layer": "core",
+      "sha256": "4d2accbd5965d2cbcd88981a3bb0d979088de2b37fa96c47b68eb9cb1aa3076b"
+    },
+    {
+      "filename": "kylinkeystore-v0.1.0-cplusplus-any.tar.gz",
+      "platform": "cplusplus-any",
+      "layer": "wrapper",
+      "sha256": "1b6babd0f5be03052dfb904745e550b770e9665d66ad3d5612d1e8ee292d0c20"
+    },
+    {
+      "filename": "kylinkeystore-v0.1.0-dart-any.tar.gz",
+      "platform": "dart-any",
+      "layer": "wrapper",
+      "sha256": "de1dcac2f39ceac93d57e6078a488fe5e61c22fa7f1aa76ef40c7f65fbe0e40c"
+    },
+    {
+      "filename": "kylinkeystore-v0.1.0-go-any.tar.gz",
+      "platform": "go-any",
+      "layer": "wrapper",
+      "sha256": "77fc5dd8f06b985ffbca48f50b5ac6c387a8b48fc741945794db7b17ed88447c"
+    },
+    {
+      "filename": "kylinkeystore-v0.1.0-java-any.tar.gz",
+      "platform": "java-any",
+      "layer": "wrapper",
+      "sha256": "a300a7687acf3231841752ed62660026269d4a5b2026db2bc6b536f1efcfd94b"
+    },
+    {
+      "filename": "kylinkeystore-v0.1.0-js-any.tar.gz",
+      "platform": "js-any",
+      "layer": "wrapper",
+      "sha256": "ccb540b0909eb87059b4d8c4fafa5580cc1a32f34f116a7258632975797e55d0"
+    },
+    {
+      "filename": "kylinkeystore-v0.1.0-jslite-any.tar.gz",
+      "platform": "jslite-any",
+      "layer": "wrapper",
+      "sha256": "02a9ee79fca95c9680ec0bc0462989bc56d01d014e300684ad09975762a86f5f"
+    },
+    {
+      "filename": "kylinkeystore-v0.1.0-kotlin-any.tar.gz",
+      "platform": "kotlin-any",
+      "layer": "wrapper",
+      "sha256": "9e2834fdbd400b563fb322070ad074e36b8fb1349e66a5413b922862f077bedd"
+    },
+    {
+      "filename": "kylinkeystore-v0.1.0-python-any.tar.gz",
+      "platform": "python-any",
+      "layer": "wrapper",
+      "sha256": "f54cdf9b841c82fa266ce5d04ee3924bf8f6f44fdae9ea862990d9d686bc2eb8"
+    },
+    {
+      "filename": "kylinkeystore-v0.1.0-swift-any.tar.gz",
+      "platform": "swift-any",
+      "layer": "wrapper",
+      "sha256": "36417f07b99ad40d71e7cb4fcd89ff20d2ac65a82e72ee5e703c70d9b820887b"
+    }
+  ],
+  "dependencies": [
+    {
+      "product": "kylinkeystore",
+      "version": "v0.1.0",
+      "platform": "auto",
+      "link": "vendor/kylinkeystore",
+      "link_mode": "softlink",
+      "store_entry": "store/kylinkeystore/v0.1.0",
+      "languages": [
+        "cplusplus",
+        "dart",
+        "go",
+        "java",
+        "js",
+        "jslite",
+        "kotlin",
+        "python",
+        "swift"
+      ],
+      "direct": true,
+      "platforms": {
+        "darwin-x64": {
+          "proof_slot": "darwin-x64",
+          "sha256": "e00ef24f4bcafe6e593b91bf66617313a27e3d44dfc1355b14cda561324b3b48",
+          "slots": [
+            "darwin-x64",
+            "cplusplus-any",
+            "dart-any",
+            "go-any",
+            "java-any",
+            "js-any",
+            "jslite-any",
+            "kotlin-any",
+            "python-any",
+            "swift-any"
+          ]
+        },
+        "darwin-arm64": {
+          "proof_slot": "darwin-arm64",
+          "sha256": "467dbfe8f207c9008c8a6e7fbb779a1d6ed96ce2efe752d73cf30b86c20fabe3",
+          "slots": [
+            "darwin-arm64",
+            "cplusplus-any",
+            "dart-any",
+            "go-any",
+            "java-any",
+            "js-any",
+            "jslite-any",
+            "kotlin-any",
+            "python-any",
+            "swift-any"
+          ]
+        },
+        "linux-x64": {
+          "proof_slot": "linux-x64",
+          "sha256": "0a518821b9327ab5c111ef62909f7dc5507e6c577351a362fc13dc7d6738ba26",
+          "slots": [
+            "linux-x64",
+            "cplusplus-any",
+            "dart-any",
+            "go-any",
+            "java-any",
+            "js-any",
+            "jslite-any",
+            "kotlin-any",
+            "python-any",
+            "swift-any"
+          ]
+        },
+        "windows-x64": {
+          "proof_slot": "windows-x64",
+          "sha256": "4d2accbd5965d2cbcd88981a3bb0d979088de2b37fa96c47b68eb9cb1aa3076b",
+          "slots": [
+            "windows-x64",
+            "cplusplus-any",
+            "dart-any",
+            "go-any",
+            "java-any",
+            "js-any",
+            "jslite-any",
+            "kotlin-any",
+            "python-any",
+            "swift-any"
+          ]
+        }
+      }
+    }
+  ],
   "core_slices": [
     "darwin-x64",
     "darwin-arm64",
