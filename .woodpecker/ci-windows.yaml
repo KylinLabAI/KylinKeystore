@@ -128,6 +128,10 @@ steps:
       - rustup target add aarch64-unknown-linux-ohos
       - python %SCRIPT% build --platform ohos-arm64 --lang rust,arkts --version "%TAG%" --allow-cross --strict
       - python %SCRIPT% package --platform ohos-arm64 --version "%TAG%" --allow-cross --strict
+      # Shape contract (§"client+sdk"): the platform-bound arkts wrapper gets its
+      # own `package --lang` row (the binding is validated on its own; the asset
+      # name `arkts-ohos-arm64` is already staged by the rows above).
+      - python %SCRIPT% package --lang arkts --platform ohos-arm64 --version "%TAG%" --allow-cross --strict
       - dir build\dist
       # ── JVM conformance jars (java + kotlin rows of the interop matrix) ─────
       # test/runners/conformance.py resolves JNA/gson and the

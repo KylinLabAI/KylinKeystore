@@ -5,8 +5,10 @@
 #
 # Windows owns windows-x64, android-arm64, ohos-arm64 (with the platform-bound
 # arkts wrapper) and linux-x64 built natively inside WSL2. No JVM wrapper is
-# built here: macOS owns Gradle. Simulator/emulator slices stay on the ci-*
-# track; the release track builds only publishable targets.
+# built here: macOS owns Gradle. The shape gate evaluates CI-slice rows PER
+# track, so this file also carries the android-x64 emulator slice (the two iOS
+# simulator slices ride in release-macos.yaml); the release track builds only
+# publishable targets besides those CI slices.
 #
 # Route A: KylinArtifacts only. Secrets are not needed on this builder; the
 # bridge is an anonymous LAN guest share.
@@ -54,10 +56,22 @@ steps:
       - python %SCRIPT% build --platform android-arm64 --lang rust --version "%TAG%" --allow-cross --strict
       - python %SCRIPT% package --platform android-arm64 --version "%TAG%" --allow-cross --strict
       - python %SCRIPT% package --lang rust --platform android-arm64 --version "%TAG%" --allow-cross --strict
+      # ── CI slice: android-x64 (Shape contract §4 / Engine §3.2) ────────────
+      # The shape gate evaluates CI-slice rows PER track, so the release track
+      # carries its own row too (one track can no longer mask the other). The
+      # x86_64 emulator slice is NEVER a publish asset: `--slices` writes it
+      # into build/dist/slices/, which `publish` never reads.
+      - rustup target add x86_64-linux-android
+      - python %SCRIPT% build --platform android-x64 --lang rust --version "%TAG%" --allow-cross --strict
+      - python %SCRIPT% package --platform android-x64 --slices --version "%TAG%" --allow-cross --strict
       - rustup target add aarch64-unknown-linux-ohos
       - python %SCRIPT% build --platform ohos-arm64 --lang rust,arkts --version "%TAG%" --allow-cross --strict
       - python %SCRIPT% package --platform ohos-arm64 --version "%TAG%" --allow-cross --strict
       - python %SCRIPT% package --lang rust --platform ohos-arm64 --version "%TAG%" --allow-cross --strict
+      # Shape contract (§"client+sdk"): the platform-bound arkts wrapper gets its
+      # own `package --lang` row (the binding is validated on its own; the asset
+      # name `arkts-ohos-arm64` is already staged by the rows above).
+      - python %SCRIPT% package --lang arkts --platform ohos-arm64 --version "%TAG%" --allow-cross --strict
       - dir build\dist
       # Bridge push. The UNC prefix is assembled at RUN time: a literal
       # doubled-backslash prefix is rewritten before YAML parsing and reaches

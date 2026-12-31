@@ -132,11 +132,24 @@ steps:
       - cp -r "$BRIDGE/macos/dist/." build/dist/
       - cp -r "$BRIDGE/windows/dist/." build/dist/
       - ls -l build/dist/
+      # ── CI-slice namespace check (Shape contract §4) ────────────────────────
+      # `--slices` writes ONLY into build/dist/slices/ (`publish` never reads
+      # that namespace); list what the builders delivered so a leak into the
+      # publish root is visible next to the publish call below.
+      - |
+        if [ -d build/dist/slices ]; then
+          echo "build/dist/slices/ contents (CI-slice namespace, never publish assets):"
+          find build/dist/slices -mindepth 1 -maxdepth 1 -type f | sort
+        else
+          echo "no build/dist/slices/ in the gathered tree"
+        fi
       # ── Repo shape gate (Shape contract §4, fail-closed) ────────────────────
       # Verbatim vendored copy of app-ci-workflow-creator's auditor: 0 = full
       # coverage, 1 = findings, 2 = missing/unparseable input. No warning mode,
-      # no bypass. Runs before publish so a structural regression cannot ship.
-      - python3 scripts/audit_shape_coverage.py --shape ci/repo-shape.json --generated-dir .woodpecker --build-py scripts/build.py --require-ci-slices
+      # no bypass. `--repo .` cross-checks the committed shape record against
+      # live discovery (a stale record fails closed). Runs before publish so a
+      # structural regression cannot ship.
+      - python3 scripts/audit_shape_coverage.py --shape ci/repo-shape.json --generated-dir .woodpecker --build-py scripts/build.py --require-ci-slices --repo .
       # ── E2E-17: Linux fails closed with no Secret Service and no `pass` ───
       # (plan §4.2 E2E-17). The hub image HAS `pass` on PATH, so the required
       # SESSION is constructed explicitly: a minimal PATH holding only the
