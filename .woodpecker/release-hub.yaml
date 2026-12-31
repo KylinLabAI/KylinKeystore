@@ -110,9 +110,23 @@ steps:
       - cp -r "$MACOS_DIST/." build/dist/
       - cp -r "$WINDOWS_DIST/." build/dist/
       - ls -l build/dist/
-      # Shape gate: release track does not require CI slices; the ci-* track
-      # owns those rows. Fail closed before the only publish call.
-      - python3 scripts/audit_shape_coverage.py --shape ci/repo-shape.json --generated-dir .woodpecker --build-py scripts/build.py
+      # CI-slice namespace check (Shape contract §4): `--slices` writes ONLY
+      # into build/dist/slices/ (`publish` never reads that namespace); list
+      # what the builders delivered so a leak into the publish root is visible
+      # next to the publish call below.
+      - |
+        if [ -d build/dist/slices ]; then
+          echo "build/dist/slices/ contents (CI-slice namespace, never publish assets):"
+          find build/dist/slices -mindepth 1 -maxdepth 1 -type f | sort
+        else
+          echo "no build/dist/slices/ in the gathered tree"
+        fi
+      # Shape gate: fail closed before the only publish call. Both tracks are
+      # gated with the SAME arguments (--require-ci-slices --repo .) because the
+      # auditor evaluates CI-slice rows per track — one track can no longer
+      # mask the other — and `--repo .` cross-checks the committed shape record
+      # against live discovery (a stale record fails closed).
+      - python3 scripts/audit_shape_coverage.py --shape ci/repo-shape.json --generated-dir .woodpecker --build-py scripts/build.py --require-ci-slices --repo .
       # KylinArtifacts CLI lives inside the tooling checkout. /tmp survives
       # between local-backend runs, so drop a stale checkout first.
       - rm -rf "$KYLINARTIFACTS_DIR"

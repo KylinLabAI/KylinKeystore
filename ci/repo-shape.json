@@ -1,25 +1,73 @@
 {
   "evidence": {
+    "binding:arkts": "wrappers/arkts/oh-package.json5:1",
+    "binding:cpp": "wrappers/cpp/include/kylinkeystore.hpp:1",
     "binding:dart": "wrappers/dart/pubspec.yaml:1",
     "binding:go": "wrappers/go/go.mod:1",
+    "binding:java": "wrappers/java/src/main/java/ai/kylinlab/kylinkeystore/ConformanceRunner.java:1",
+    "binding:js-lite": "wrappers/js-lite/package.json:1",
+    "binding:kotlin": "wrappers/kotlin/android/build.gradle:1",
     "binding:node": "wrappers/js-lite/package.json:1",
+    "binding:python": "wrappers/python/conformance_runner.py:1",
     "binding:rust": "wrappers/rust/Cargo.toml:1",
     "binding:swift": "wrappers/swift/Package.swift:1",
-    "client": "Cargo.toml:1"
+    "client": "Cargo.toml:1",
+    "sdk_core": "core/include/kylinkeystore.h:33",
+    "sdk_core:producer": "scripts/discover_repo_shape.py:311"
   },
-  "exemptions": [],
+  "exemptions": [
+    {
+      "expires_at": "2027-03-31",
+      "linked_plan": "Workspace/KylinKeystore/projects/todo/TODO-007.md (Part 2); plan R8 (OHOS runner provisioning)",
+      "owner": "kylin",
+      "reason": "The ArkTS wrapper is platform-bound to OHOS (arkts-ohos-arm64) and needs the DevEco SDK; the GitHub track has no OHOS-capable runner (plan R8 deferral). The Woodpecker windows agent carries the real arkts package rows.",
+      "signed_at": "2026-12-31",
+      "surface": "binding:arkts"
+    },
+    {
+      "expires_at": "2027-03-31",
+      "linked_plan": "Workspace/KylinKeystore/projects/todo/TODO-007.md (Part 2); plan R8",
+      "owner": "kylin",
+      "reason": "scripts/build.py (out of scope for this item) declares the single ohos-arm64 OHOS core slice; the desktop/mobile OHOS split needs the DevEco SDK and an OHOS-capable runner (plan R8). No workflow can build these slugs today.",
+      "signed_at": "2026-12-31",
+      "surface": "core-slice:ohos-desktop-arm64"
+    },
+    {
+      "expires_at": "2027-03-31",
+      "linked_plan": "Workspace/KylinKeystore/projects/todo/TODO-007.md (Part 2); plan R8",
+      "owner": "kylin",
+      "reason": "scripts/build.py (out of scope for this item) declares the single ohos-arm64 OHOS core slice; the desktop/mobile OHOS split needs the DevEco SDK and an OHOS-capable runner (plan R8). No workflow can build these slugs today.",
+      "signed_at": "2026-12-31",
+      "surface": "core-slice:ohos-mobile-arm64"
+    },
+    {
+      "expires_at": "2027-03-31",
+      "linked_plan": "Workspace/KylinKeystore/projects/todo/TODO-007.md (Part 2)",
+      "owner": "kylin",
+      "reason": "KylinKeystore is an SDK (B.4b two-layer model): per-platform core slices are published directly from build/dist/ and scripts/build.py (out of scope) has no fragment-assembly stage, so the app-shaped _fragments/ hub assembly marker genuinely does not apply to this repository.",
+      "signed_at": "2026-12-31",
+      "surface": "assembly:_fragments/"
+    }
+  ],
+  "native_sdk_slices": [],
   "notes": [],
   "shape": "client+sdk",
   "surfaces": {
     "bindings": [
+      "arkts",
+      "cpp",
       "dart",
       "go",
+      "java",
+      "js-lite",
+      "kotlin",
       "node",
+      "python",
       "rust",
       "swift"
     ],
     "client": true,
-    "sdk_core": false,
+    "sdk_core": true,
     "server": false
   },
   "unknowns": []

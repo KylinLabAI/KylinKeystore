@@ -90,6 +90,7 @@ jobs:
             --generated-dir .github/workflows \
             --build-py scripts/build.py \
             --require-ci-slices \
+            --repo . \
             --json
 
   # ─── Guard: skip expensive builds when no official tag present ──
@@ -256,20 +257,61 @@ jobs:
           # `--allow-cross` (ScriptContract §3.2): macos-latest is arm64-only, so
           # the `darwin-x64` row is a cross target; CI covers the full matrix
           # from one runner per OS, so pass it unconditionally.
-          python3 "$SCRIPT" build --platform "${{ matrix.platform }}" --lang "${{ matrix.langs }}" --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
-          python3 "$SCRIPT" package --platform "${{ matrix.platform }}" --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
-          # Shape contract (§"client+sdk"): exactly one `package --lang <l>` per
-          # detected binding. A core row packages its own slice by binding name.
-          if [ "${{ matrix.langs }}" = "rust" ]; then
-            python3 "$SCRIPT" package --lang rust --platform "${{ matrix.platform }}" --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
-          fi
-          # The `any` row is the single producer of the thin wrapper assets.
-          if [ "${{ matrix.platform }}" = "any" ]; then
-            python3 "$SCRIPT" package --lang dart --platform any --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
-            python3 "$SCRIPT" package --lang go --platform any --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
-            python3 "$SCRIPT" package --lang node --platform any --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
-            python3 "$SCRIPT" package --lang swift --platform any --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
-          fi
+          #
+          # ONE literal `build --platform <p>` row per publish-time platform:
+          # the shape gate (audit_shape_coverage.py) reads executed command
+          # text, not matrix rows, so every core slice must carry its own
+          # literal row. The matrix dispatches exactly one case per runner.
+          case "${{ matrix.platform }}" in
+            linux-x64)
+              python3 "$SCRIPT" build --platform linux-x64 --lang rust --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+              python3 "$SCRIPT" package --platform linux-x64 --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+              python3 "$SCRIPT" package --lang rust --platform linux-x64 --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+              ;;
+            darwin-x64)
+              python3 "$SCRIPT" build --platform darwin-x64 --lang rust --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+              python3 "$SCRIPT" package --platform darwin-x64 --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+              python3 "$SCRIPT" package --lang rust --platform darwin-x64 --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+              ;;
+            darwin-arm64)
+              python3 "$SCRIPT" build --platform darwin-arm64 --lang rust --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+              python3 "$SCRIPT" package --platform darwin-arm64 --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+              python3 "$SCRIPT" package --lang rust --platform darwin-arm64 --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+              ;;
+            windows-x64)
+              python3 "$SCRIPT" build --platform windows-x64 --lang rust --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+              python3 "$SCRIPT" package --platform windows-x64 --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+              python3 "$SCRIPT" package --lang rust --platform windows-x64 --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+              ;;
+            ios-arm64)
+              python3 "$SCRIPT" build --platform ios-arm64 --lang rust --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+              python3 "$SCRIPT" package --platform ios-arm64 --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+              python3 "$SCRIPT" package --lang rust --platform ios-arm64 --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+              ;;
+            android-arm64)
+              python3 "$SCRIPT" build --platform android-arm64 --lang rust --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+              python3 "$SCRIPT" package --platform android-arm64 --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+              python3 "$SCRIPT" package --lang rust --platform android-arm64 --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+              ;;
+            any)
+              python3 "$SCRIPT" build --platform any --lang "${{ matrix.langs }}" --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+              python3 "$SCRIPT" package --platform any --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+              # The `any` row is the single producer of the thin wrapper assets: one
+              # per-binding package call, so each binding's asset is validated on its
+              # own (never a single all-languages bundle). `arkts` is platform-bound
+              # to `ohos-arm64` and is packaged by the OHOS-capable track (shape
+              # record exemption `binding:arkts`).
+              python3 "$SCRIPT" package --lang cpp --platform any --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+              python3 "$SCRIPT" package --lang dart --platform any --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+              python3 "$SCRIPT" package --lang go --platform any --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+              python3 "$SCRIPT" package --lang java --platform any --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+              python3 "$SCRIPT" package --lang js-lite --platform any --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+              python3 "$SCRIPT" package --lang kotlin --platform any --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+              python3 "$SCRIPT" package --lang node --platform any --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+              python3 "$SCRIPT" package --lang python --platform any --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+              python3 "$SCRIPT" package --lang swift --platform any --version "${{ github.event.inputs.RELEASE_TAG }}" --allow-cross --strict
+              ;;
+          esac
       - name: Build + package CI slice (--slices; never a publish asset)
         if: matrix.platform == 'ios-sim-arm64' || matrix.platform == 'ios-sim-x64' || matrix.platform == 'android-x64'
         shell: bash
