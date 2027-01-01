@@ -1,4 +1,5 @@
 # .woodpecker/release-macos.yaml
+# skill-contract: app-ci-workflow-creator/1
 #
 # KylinKeystore SDK — OFFICIAL RELEASE (vX.Y.Z, no -rc): the macOS BUILDER.
 # One workflow per file; sibling release files are chained by workflow-level

@@ -1,3 +1,4 @@
+# skill-contract: app-ci-workflow-creator/1
 # ci.yml — INTERNAL TEST ENV (Stage J, J-0) — thin orchestration (KylinKeystore SDK shape)
 #
 # READ THIS FIRST: every build / test / package / publish step is EXACTLY ONE call
@@ -88,6 +89,38 @@ jobs:
             --require-ci-slices \
             --repo . \
             --json
+  # ------------------------------------------------------------------
+  # Skill-contract drift gate (app-release-artifact-gate; TODO-008): the
+  # generated script and workflows must carry current skill-contract stamps
+  # and every applicable static audit must pass; a stale stamp or failing
+  # audit fails the pre-release publication. The gate script is the current
+  # skill script cloned from KylinAgents outside the worktree.
+  # ------------------------------------------------------------------
+  contract-drift:
+    name: Skill-contract drift
+    needs: shape-gate
+    if: contains(github.event.inputs.RELEASE_TAG, '-rc')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.RELEASE_TAG }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - name: Provision skill audits (KylinAgents checkout outside the worktree)
+        shell: bash
+        run: |
+          python3 scripts/with_git_env.py git clone --depth 1 "https://gitee.com/${KYLIN_AGENTS_REPO}.git" "${RUNNER_TEMP}/KylinAgents"
+        env:
+          # lint-allow-org-literal: retained built-in default repo variable fallback (overridable via vars.KYLIN_AGENTS_REPO)
+          KYLIN_AGENTS_REPO: ${{ vars.KYLIN_AGENTS_REPO || 'KylinLab/KylinAgents' }}
+      - name: Verify skill-contract stamp and run mandatory audits
+        shell: bash
+        run: |
+          python3 "${RUNNER_TEMP}/KylinAgents/agents/qa-release-manager/skills/app-release-artifact-gate/scripts/check_skill_contract_drift.py" \
+            --repo "$GITHUB_WORKSPACE" \
+            --skill-root "${RUNNER_TEMP}/KylinAgents/agents/qa-release-manager/skills"
   # ------------------------------------------------------------------
   # Quality gate — runs only for a dispatched pre-release (vX.Y.Z-rcN) tag.
   # The `RELEASE_TAG` input alone is NOT sufficient validation: EVERY job below
@@ -660,7 +693,7 @@ jobs:
     # must not block the packages from reaching the internal QA channel. Plan
     # §6 Phase 6 nevertheless makes the SAMPLE matrix and the E2E gates
     # required: a missing/red sample or a broken packaged slice blocks publish.
-    needs: [build-test-package, e2e-core, samples]
+    needs: [build-test-package, e2e-core, samples, contract-drift]
     runs-on: ubuntu-latest
     env:
       # Internal QA test packages go to KylinArtifacts (the org's central

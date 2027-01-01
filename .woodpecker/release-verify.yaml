@@ -1,4 +1,5 @@
 # .woodpecker/release-verify.yaml
+# skill-contract: app-ci-workflow-creator/1
 #
 # KylinKeystore SDK — OFFICIAL RELEASE (vX.Y.Z, no -rc): CPU-light version gate.
 # One workflow per file; the filename IS the workflow name, so there is no root

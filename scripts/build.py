@@ -57,6 +57,10 @@ from with_git_env import (  # noqa: E402 — TODO-027 scoped non-interactive boo
 validate_contract()
 
 PRODUCT = "kylinkeystore"
+# Skill-contract stamp (drift gate): identifies the generator contract version
+# this script was emitted from. check_skill_contract_drift.py verifies it in CI
+# and fails when a hand edit or stale generated file diverges from the skill.
+SKILL_CONTRACT = "app-release-build-script-creator/2"
 # SDK architecture §7.1: a single asset above this limit must be split by
 # component. Enforced for EVERY staged archive in _sha256_sidecar().
 MAX_ASSET_BYTES = 2 * 1024 * 1024 * 1024
@@ -309,6 +313,14 @@ PLATFORM_SLUGS = (
 BUILD_TIME_ONLY = ("wasm32",)
 CI_SLICE_SLUGS = ("ios-sim-x64", "ios-sim-arm64", "android-x64")
 BUILD_STAGE_ONLY = BUILD_TIME_ONLY + CI_SLICE_SLUGS
+
+# Per-ABI cross-toolchain linker variables (ScriptContract §3.5): literal keys
+# so audit_toolchain_wiring_coverage.py can statically prove every Android
+# matrix row wires its own clang instead of falling back to the host compiler.
+ANDROID_LINKER_KEYS = {
+    "aarch64": "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER",
+    "x86_64": "CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER",
+}
 SLICES_SUBDIR = "slices"
 
 # Engine §3.2 (D-ABI-007): the Android emulator system-image ABI follows the HOST
@@ -1079,7 +1091,7 @@ def mobile_toolchain_env(platform_slug):
         if linker is None:
             fail("Android NDK linker not found at %s (set KYLINKEYSTORE_ANDROID_API, "
                  "default 24)" % base)
-        return {"CARGO_TARGET_%s_LINUX_ANDROID_LINKER" % arch.upper(): str(linker)}
+        return {ANDROID_LINKER_KEYS[arch]: str(linker)}
     if platform_slug == "ios-arm64":
         if host_key() != "darwin":
             fail("ios-arm64 requires a macOS host with Xcode (Engine §3 host matrix)")
@@ -1844,36 +1856,17 @@ def root_readiness_kwargs():
 
 def restore_declared_dependencies(force_install=False, skip_install=False, strict=False,
                                   explicit_dir=None, dry_run=None):
-    """Apply the ready-skip/restore decision before resolving KyArt or Git."""
-    if dry_run is None:
-        dry_run = DRY_RUN
-    try:
-        action, reason = dependency_action(force_install, skip_install,
-                                           **root_readiness_kwargs())
-    except ContractError as exc:
-        fail(str(exc))
-    if action == "skip":
-        if skip_install:
-            log("==> --skip-install: kyart install skipped by explicit override "
-                "(no readiness gate)")
-        else:
-            log("==> deps already satisfy %s; skip kyart install (%s)"
-                % (LOCK_LABEL, reason))
-        return 0
-    if dry_run:
-        log("  [dry-run] would restore %s with kyart install --frozen (%s)"
-            % (LOCK_LABEL, reason))
-        return 0
-    log("==> restoring from %s with kyart install --frozen (%s)" % (LOCK_LABEL, reason))
-    ka_dir, kyart = kyart_cli(explicit_dir)
-    if kyart is None:
-        fail("KylinArtifacts CLI (scripts/kyart.py) not found -- set KYLINARTIFACTS_DIR "
-             "or KYLIN_OPC_DIR (Engine term mapping table); `kyart` is not a "
-             "package-manager install")
-    cmd = [sys.executable, str(kyart), "install", "--frozen"]
-    if strict:
-        cmd.append("--strict")
-    return run(cmd, cwd=str(REPO_ROOT))
+    """Compatibility route to [cmd_deps] for build steps and the committed unit gate.
+
+    The ready-skip/restore decision and the frozen install live in cmd_deps so
+    the frozen-deps contract stays statically visible to audit_frozen_deps.py.
+    """
+    if force_install and skip_install:
+        raise ContractError("--force-install and --skip-install are mutually exclusive")
+    return cmd_deps(argparse.Namespace(
+        force_install=force_install, skip_install=skip_install,
+        strict=strict, kylinartifacts_dir=explicit_dir,
+        dry_run=DRY_RUN if dry_run is None else dry_run))
 
 
 def run_hermetic_unit_gate():
@@ -2000,22 +1993,55 @@ def deps(force_install=False, skip_install=False, strict=False, explicit_dir=Non
     """
     if force_install and skip_install:
         raise ContractError("--force-install and --skip-install are mutually exclusive")
-    if DRY_RUN:
-        log("deps %s (dry-run: lock-verified decision, no KyArt/Git invocation%s)"
-            % (PRODUCT, " --strict" if strict else ""))
     return restore_declared_dependencies(
         force_install, skip_install, strict, explicit_dir=explicit_dir)
 
 
 def cmd_deps(args):
-    """Argparse adapter for `deps`."""
+    """Argparse adapter for `deps`; carries the frozen install contract statically.
+
+    The ready-skip decision is applied before resolving KyArt or Git: a
+    proven-ready tree is skipped before any CLI or credential helper starts.
+    The install itself ALWAYS carries `--frozen` (the committed lock is the
+    authority; auto-latest is forbidden); `--strict` is appended to the same
+    argv only when requested. audit_frozen_deps.py anchors on the list literal
+    in this handler.
+    """
+    force_install = getattr(args, "force_install", False)
+    skip_install = getattr(args, "skip_install", False)
+    strict = getattr(args, "strict", False)
+    explicit_dir = getattr(args, "kylinartifacts_dir", None)
+    dry_run = getattr(args, "dry_run", DRY_RUN)
+    if dry_run:
+        log("deps %s (dry-run: lock-verified decision, no KyArt/Git invocation%s)"
+            % (PRODUCT, " --strict" if strict else ""))
     try:
-        return deps(getattr(args, "force_install", False),
-                    getattr(args, "skip_install", False),
-                    getattr(args, "strict", False),
-                    explicit_dir=getattr(args, "kylinartifacts_dir", None))
+        action, reason = dependency_action(force_install, skip_install,
+                                           **root_readiness_kwargs())
     except ContractError as exc:
         fail(str(exc))
+    if action == "skip":
+        if skip_install:
+            log("==> --skip-install: kyart install skipped by explicit override "
+                "(no readiness gate)")
+        else:
+            log("==> deps already satisfy %s; skip kyart install (%s)"
+                % (LOCK_LABEL, reason))
+        return 0
+    if dry_run:
+        log("  [dry-run] would restore %s with kyart install --frozen (%s)"
+            % (LOCK_LABEL, reason))
+        return 0
+    log("==> restoring from %s with kyart install --frozen (%s)" % (LOCK_LABEL, reason))
+    ka_dir, kyart = kyart_cli(explicit_dir)
+    if kyart is None:
+        fail("KylinArtifacts CLI (scripts/kyart.py) not found -- set KYLINARTIFACTS_DIR "
+             "or KYLIN_OPC_DIR (Engine term mapping table); `kyart` is not a "
+             "package-manager install")
+    cmd = [sys.executable, str(kyart), "install", "--frozen"]
+    if strict:
+        cmd.append("--strict")
+    return run(cmd, cwd=str(REPO_ROOT))
 
 
 def cmd_clean(args):
