@@ -39,6 +39,6 @@ app:
       owner: QA/Release Manager
       expires: 2027-06-30
   mirror:
-    source: /Users/kylin/dev/KylinLab.OPC/kylin_app/apps/KylinKeystore/config.yaml
-    source_sha256: 9941830f25a9b5a747bb8da57dcfa348169ba3dc0fa273c89f877fe6a7fcad8f
+    source: C:\Users\kylin\dev\KylinLab.OPC\kylin_app\apps\KylinKeystore\config.yaml
+    source_sha256: 13396f77d58db566d606867a73e95941afbd24456e2f7da15ac141fa36672c12
     body_sha256: 67d8a970afd4ac3db98dbe18b8024b79c41c4264d29feef8195f89bf139122c2

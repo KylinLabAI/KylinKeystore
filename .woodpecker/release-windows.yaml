@@ -1,4 +1,5 @@
 # .woodpecker/release-windows.yaml
+# skill-contract: app-ci-workflow-creator/1
 #
 # KylinKeystore SDK — OFFICIAL RELEASE (vX.Y.Z, no -rc): the Windows BUILDER.
 # One workflow per file; release-hub.yaml waits for this file and release-macos.yaml.
