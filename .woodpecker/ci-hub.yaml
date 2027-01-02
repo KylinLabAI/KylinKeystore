@@ -62,6 +62,9 @@ steps:
       SCRIPT: scripts/build.py
       KYLINARTIFACTS_VERSION: master
       KYLINARTIFACTS_DIR: /tmp/kylinartifacts
+      # KylinAgents tree; supplies the resolve_reference skill the shape gate's
+      # live discovery (`--repo .`) needs to locate its binding auditor.
+      KYLIN_AGENTS_DIR: /tmp/kylinagents
       # kyart's transport reads GITHUB_TOKEN for the store's GitHub-mirror
       # release assets.
       GH_CI_PUBLIC_TOKEN:
@@ -162,6 +165,13 @@ steps:
       # no bypass. `--repo .` cross-checks the committed shape record against
       # live discovery (a stale record fails closed). Runs before publish so a
       # structural regression cannot ship.
+      # Live discovery resolves the binding auditor (app-release-build-script-
+      # creator) through resolve_reference, which needs KYLIN_RESOLVER_SKILL_DIR;
+      # clone the KylinAgents tree outside the worktree and point the resolver
+      # at it.
+      - export KYLIN_RESOLVER_SKILL_DIR="$KYLIN_AGENTS_DIR/skills/resolve_reference"
+      - rm -rf "$KYLIN_AGENTS_DIR"
+      - python3 scripts/with_git_env.py git clone --depth 1 https://gitee.com/KylinLab/KylinAgents.git "$KYLIN_AGENTS_DIR"
       - python3 scripts/audit_shape_coverage.py --shape ci/repo-shape.json --generated-dir .woodpecker --build-py scripts/build.py --require-ci-slices --repo .
       # ── E2E-17: Linux fails closed with no Secret Service and no `pass` ───
       # (plan §4.2 E2E-17). The hub image HAS `pass` on PATH, so the required

@@ -28,6 +28,9 @@ steps:
       # default branch only: no branch option and no version pin here.
       KYLIN_ARTIFACTS_REPO: https://gitee.com/KylinLab/KylinArtifacts.git
       KYLINARTIFACTS_DIR: /tmp/kylinartifacts
+      # KylinAgents tree; supplies the resolve_reference skill the shape gate's
+      # live discovery (`--repo .`) needs to locate its binding auditor.
+      KYLIN_AGENTS_DIR: /tmp/kylinagents
       GH_CI_PUBLIC_TOKEN:
         from_secret: GH_CI_PUBLIC_TOKEN
       GITEE_RELEASE_TOKEN:
@@ -127,6 +130,13 @@ steps:
       # auditor evaluates CI-slice rows per track — one track can no longer
       # mask the other — and `--repo .` cross-checks the committed shape record
       # against live discovery (a stale record fails closed).
+      # Live discovery resolves the binding auditor (app-release-build-script-
+      # creator) through resolve_reference, which needs KYLIN_RESOLVER_SKILL_DIR;
+      # clone the public KylinAgents tree outside the worktree and point the
+      # resolver at it (same pattern as the contract-drift step in ci-hub.yaml).
+      - export KYLIN_RESOLVER_SKILL_DIR="$KYLIN_AGENTS_DIR/skills/resolve_reference"
+      - rm -rf "$KYLIN_AGENTS_DIR"
+      - python3 scripts/with_git_env.py git clone --depth 1 https://gitee.com/KylinLab/KylinAgents.git "$KYLIN_AGENTS_DIR"
       - python3 scripts/audit_shape_coverage.py --shape ci/repo-shape.json --generated-dir .woodpecker --build-py scripts/build.py --require-ci-slices --repo .
       # KylinArtifacts CLI lives inside the tooling checkout. /tmp survives
       # between local-backend runs, so drop a stale checkout first.
