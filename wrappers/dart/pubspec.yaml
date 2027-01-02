@@ -1,6 +1,6 @@
 name: kylinkeystore
 description: Thin Dart binding over the KylinKeystore C-ABI core (OS keystore secret storage).
-version: 0.1.0
+version: 0.2.0
 repository: https://gitee.com/KylinLab/KylinKeystore
 
 environment:

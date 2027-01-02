@@ -1,6 +1,6 @@
 name: kylinkeystore_flutter
 description: Flutter packaging for the KylinKeystore Dart binding (Android + iOS).
-version: 0.1.0
+version: 0.2.0
 homepage: https://gitee.com/KylinLab/KylinKeystore
 publish_to: none
 

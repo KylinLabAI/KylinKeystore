@@ -1,6 +1,6 @@
 {
   "name": "@kylinlab/kylinkeystore",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "KylinKeystore ArkTS binding over the OHOS Asset Store (NAPI over the C ABI)",
   "main": "Index.ets",
   "types": "Index.d.ts",

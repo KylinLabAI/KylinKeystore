@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0.0",
   "product": "kylinkeystore",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "environment_policy": {
     "forbidden_module_locators": [
       "KYLINKEYSTORE_DIR",
@@ -13,7 +13,7 @@
   "modules": [
     {
       "id": "kylinkeystore-core",
-      "version_pin": "0.1.0",
+      "version_pin": "0.2.0",
       "platform_slices": [
         "darwin-x64",
         "darwin-arm64",
@@ -51,7 +51,7 @@
     },
     {
       "id": "kylinkeystore-node-addon",
-      "version_pin": "0.1.0",
+      "version_pin": "0.2.0",
       "platform_slices": [
         "darwin-x64",
         "darwin-arm64",
@@ -79,7 +79,7 @@
     },
     {
       "id": "kylinkeystore-arkts-napi",
-      "version_pin": "0.1.0",
+      "version_pin": "0.2.0",
       "platform_slices": [
         "ohos-arm64"
       ],
@@ -99,7 +99,7 @@
     },
     {
       "id": "kylinkeystore-wasm",
-      "version_pin": "0.1.0",
+      "version_pin": "0.2.0",
       "platform_slices": [
         "wasm32"
       ],

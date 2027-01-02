@@ -1,6 +1,6 @@
 {
   "name": "@kylinlab/kylinkeystore",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "KylinKeystore Node.js binding — thin raw-N-API addon over the stable C ABI core",
   "main": "index.js",
   "gypfile": true,

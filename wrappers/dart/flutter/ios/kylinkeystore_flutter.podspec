@@ -8,7 +8,7 @@
 #
 Pod::Spec.new do |s|
   s.name             = 'kylinkeystore_flutter'
-  s.version          = '0.1.0'
+  s.version          = '0.2.0'
   s.summary          = 'KylinKeystore Flutter packaging (Android + iOS).'
   s.description      = <<-DESC
 Flutter packaging for the KylinKeystore Dart FFI binding. The Dart API and the
